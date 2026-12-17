@@ -2,16 +2,37 @@
   var API_BASE_URL = "";
   var loadingRequests = 0;
   var renderVersion = 0;
+  var stopHeroAnimation;
+  var heroTitles = [
+    "Upgrade Setup & Koleksi Game Favoritmu.",
+    "Saatnya Rakit Setup Gaming.",
+    "Tambah Koleksi Game Fisik.",
+    "Cari Konsol Buat Mabar.",
+    "Lengkapi Setup dengan Aksesori."
+  ];
+  var catalogDefaults = { keyword: "", category: "SEMUA", platform: "SEMUA", conditionStatus: "SEMUA", sortBy: "kode" };
+  var categoryArt = new Map([
+    ["semua", ["indigo", '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>']],
+    ["konsol", ["indigo", '<rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4m-2-2v4m8-3h.01M18 13h.01"/>']],
+    ["game", ["sky", '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>']],
+    ["aksesori", ["mint", '<path d="M6 11h4m-2-2v4m7-2h.01M17 13h.01"/><rect x="2" y="7" width="20" height="10" rx="5"/>']],
+    ["garansi & retur", ["amber", '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>']]
+  ]);
+  var buyerSessionKey = "liolio-buyer-session";
+  var staffSessionKey = "liolio-staff-session";
+  var guestCartKey = "liolio-guest-cart";
+  var buyerRoutes = ["profil", "pesanan", "keranjang", "bantuan"];
+  var staffRoutes = ["staf-dashboard", "staf-transaksi", "staf-operasional", "staf-laporan", "staf-master"];
 
   var state = {
     route: "beranda",
     theme: document.documentElement.getAttribute("data-theme") || "light",
-    buyerCart: loadJson("liolio-buyer-cart", []),
+    buyerCart: [],
     posCart: loadJson("liolio-pos-cart", []),
-    buyerSession: loadJson("liolio-buyer-session", null),
+    buyerSession: loadJson(buyerSessionKey, null),
     buyerUser: null,
-    staffSession: loadJson("liolio-staff-session", null),
-    catalogFilter: { keyword: "", category: "SEMUA", platform: "SEMUA", conditionStatus: "SEMUA", sortBy: "kode" },
+    staffSession: loadJson(staffSessionKey, null),
+    catalogFilter: { ...catalogDefaults },
     posFilter: { keyword: "", category: "SEMUA" },
     trxTab: "penjualan",
     opsTab: "biaya",
@@ -20,15 +41,61 @@
   };
 
   state.buyerUser = state.buyerSession ? state.buyerSession.customer : null;
+  var legacyCart = loadJson("liolio-buyer-cart", null);
+  if (Array.isArray(legacyCart) && loadJson(cartKey(), null) === null) {
+    saveJson(cartKey(), legacyCart);
+  }
+  state.buyerCart = loadJson(cartKey(), []);
   try {
+    localStorage.removeItem("liolio-buyer-cart");
     localStorage.removeItem("liolio-buyer-user");
     localStorage.removeItem("liolio-guest-receipts");
   } catch (e) { }
 
-  function setBuyerSession(session) {
+  function setBuyerSession(session, mergeGuest) {
+    if (currentToken(state.buyerSession) !== currentToken(session)) state.checkoutDraft = null;
     state.buyerSession = session;
     state.buyerUser = session ? session.customer : null;
-    saveJson("liolio-buyer-session", session);
+    state.buyerCart = loadJson(cartKey(), []);
+    if (session && mergeGuest) {
+      var guestCart = loadJson(guestCartKey, []);
+      guestCart.forEach(function (guestItem) {
+        var existing = state.buyerCart.find(function (item) { return item.productId === guestItem.productId; });
+        if (existing) {
+          existing.quantity += guestItem.quantity;
+          existing.maxStock = guestItem.maxStock;
+          existing.sellingPrice = guestItem.sellingPrice;
+        } else {
+          state.buyerCart.push(guestItem);
+        }
+      });
+      saveJson(cartKey(), state.buyerCart);
+      saveJson(guestCartKey, []);
+    }
+    saveJson(buyerSessionKey, session);
+  }
+
+  function setStaffSession(session) {
+    var changed = currentToken(state.staffSession) !== currentToken(session);
+    state.staffSession = session;
+    saveJson(staffSessionKey, session);
+    if (changed) {
+      state.purchaseDraft = [];
+      state.restockProduct = null;
+      state.trxTab = "penjualan";
+      state.opsTab = "biaya";
+      state.reportTab = "penjualan";
+      state.reportDateFilter = null;
+      state.masterTab = null;
+    }
+  }
+
+  function cartKey() {
+    return state.buyerUser ? "liolio-buyer-cart:" + state.buyerUser.id : guestCartKey;
+  }
+
+  function currentToken(session) {
+    return session ? session.token : null;
   }
 
   function loadJson(key, fallback) {
@@ -42,7 +109,8 @@
 
   function saveJson(key, value) {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
     } catch (e) { }
   }
 
@@ -86,15 +154,17 @@
     var el = document.getElementById("loading-banner");
     loadingRequests += active ? 1 : -1;
     if (el) el.hidden = loadingRequests === 0;
+    document.getElementById("app-view").setAttribute("aria-busy", String(loadingRequests > 0));
   }
 
-  async function apiFetch(path, options) {
+  async function apiFetch(path, options, checkingSession) {
     var opts = Object.assign({ headers: {} }, options || {});
     var staffOnly = path.indexOf("/api/staff/") === 0;
     var buyerOnly = path.indexOf("/api/store/") === 0;
     var media = path.indexOf("/api/returns/media/") === 0;
-    var session = staffOnly || (media && isStaffMode()) ? state.staffSession
-      : buyerOnly || media ? state.buyerSession : null;
+    var staffRequest = staffOnly || (media && isStaffMode());
+    var buyerRequest = buyerOnly || (media && !staffRequest);
+    var session = staffRequest ? state.staffSession : buyerRequest ? state.buyerSession : null;
     if (session) opts.headers["Authorization"] = "Bearer " + session.token;
     setLoading(true);
     try {
@@ -108,18 +178,24 @@
         data = text;
       }
       if (!res.ok) {
-        if (staffOnly && (res.status === 401 || (res.status === 403 && !session))) {
-          state.staffSession = null;
-          saveJson("liolio-staff-session", null);
-          navigate("staf-login", false);
-          showAlert("Sesi staf berakhir. Silakan masuk kembali.", "error");
-          throw new Error("Sesi staf berakhir.");
-        }
-        if (res.status === 401 && buyerOnly) {
-          setBuyerSession(null);
-          navigate("masuk", false);
-          showAlert("Sesi pembeli berakhir. Silakan masuk kembali.", "error");
-          throw new Error("Sesi pembeli berakhir.");
+        if (res.status === 401 && session && (staffRequest || buyerRequest)) {
+          var active = staffRequest ? state.staffSession : state.buyerSession;
+          if (currentToken(active) === session.token) {
+            if (staffRequest) setStaffSession(null);
+            else setBuyerSession(null);
+            if (!checkingSession) {
+              var returnTo = state.route;
+              if (staffRequest && staffRoutes.includes(returnTo)) {
+                navigate("staf-login", false, { replace: true, returnTo: returnTo });
+              } else if (buyerRequest && buyerRoutes.includes(returnTo)) {
+                navigate("masuk", false, { replace: true, returnTo: returnTo });
+              } else {
+                updateNavAndRoute();
+              }
+              showAlert("Sesi berakhir. Silakan masuk kembali.", "error");
+            }
+          }
+          throw new Error("Sesi berakhir. Silakan masuk kembali.");
         }
         var msg = "Permintaan gagal (" + res.status + ")";
         if (data && typeof data === "object") {
@@ -248,7 +324,23 @@
     var linksEl = document.getElementById("main-nav-links");
     var actionsEl = document.getElementById("main-nav-actions");
     var subLabel = document.getElementById("brand-sub-label");
-    var darkLabel = state.theme === "dark" ? "Mode Terang" : "Mode Gelap";
+    var themeButton = document.getElementById("theme-toggle");
+    var darkMode = state.theme === "dark";
+    themeButton.setAttribute("aria-pressed", String(darkMode));
+    themeButton.title = darkMode ? "Aktifkan mode terang" : "Aktifkan mode gelap";
+    var staffFooter = document.getElementById("staff-footer-links");
+    if (staffFooter.hidden === Boolean(state.staffSession)) {
+      staffFooter.hidden = !state.staffSession;
+      staffFooter.innerHTML = state.staffSession
+        ? '<a href="#kasir">Kasir</a><a href="#staf-dashboard">Portal Staf</a>'
+        : "";
+    }
+    var cartUnits = state.buyerCart.reduce(function (s, i) { return s + i.quantity; }, 0);
+    var cartBtn = document.getElementById("header-cart");
+    cartBtn.hidden = isStaffMode();
+    cartBtn.setAttribute("aria-label", "Keranjang, " + cartUnits + " barang");
+    cartBtn.setAttribute("aria-current", state.route === "keranjang" ? "page" : "false");
+    cartBtn.querySelector(".cart-count").textContent = "(" + cartUnits + ")";
 
     if (isStaffMode()) {
       subLabel.textContent = "OPERASIONAL & KASIR";
@@ -269,7 +361,7 @@
 
       var staffActions = "";
       if (state.route === "kasir" || state.route === "kasir-stok") {
-        staffActions += '<button type="button" class="btn btn-outline btn-sm" data-nav="beranda">Keluar</button>';
+        staffActions += '<button type="button" class="btn btn-outline btn-sm" data-nav="beranda">Buka Toko</button>';
       } else if (state.staffSession) {
         staffActions += '<button type="button" class="btn btn-outline btn-sm" id="btn-staff-logout">Keluar</button>';
       } else {
@@ -284,43 +376,66 @@
         + (state.buyerUser ? '<button type="button" class="nav-item ' + (state.route === "pesanan" ? "active" : "") + '" data-nav="pesanan">Pesanan Saya</button>' : "")
         + '<button type="button" class="nav-item ' + (state.route === "bantuan" ? "active" : "") + '" data-nav="bantuan">Bantuan &amp; Garansi</button>';
 
-      var cartUnits = state.buyerCart.reduce(function (s, i) { return s + i.quantity; }, 0);
       var buyerBtn = state.buyerUser
-        ? '<button type="button" class="btn btn-primary btn-sm" data-nav="profil">' + esc(state.buyerUser.name) + "</button>"
+        ? '<button type="button" class="btn btn-primary btn-sm account-button" data-nav="profil" title="' + esc(state.buyerUser.name) + '"><span>' + esc(state.buyerUser.name) + "</span></button>"
         : '<button type="button" class="btn btn-primary btn-sm" data-nav="masuk">Masuk / Daftar</button>';
-      var cartBtn = state.buyerUser || cartUnits > 0
-        ? '<button type="button" class="btn btn-outline btn-sm" data-nav="keranjang">Keranjang (' + cartUnits + ")</button>"
-        : "";
-      actionsEl.innerHTML = cartBtn + buyerBtn;
+      actionsEl.innerHTML = buyerBtn;
     }
     var logoutBtn = document.getElementById("btn-staff-logout");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", function () {
-        state.staffSession = null;
-        saveJson("liolio-staff-session", null);
+        setStaffSession(null);
         showAlert("Sesi staf telah ditutup.", "success");
-        navigate("staf-login", false);
+        navigate("staf-login", false, { replace: true });
       });
     }
   }
 
-  function navigate(route, resetAlert) {
+  function updateNavAndRoute() {
+    renderNav();
+    renderRoute();
+  }
+
+  function loginDestination(staffLogin, fallback) {
+    var entry = window.history.state || {};
+    var routes = staffLogin ? staffRoutes : buyerRoutes;
+    return routes.includes(entry.returnTo) ? entry.returnTo : fallback;
+  }
+
+  function navigate(route, resetAlert, options) {
+    options = options || {};
     if (resetAlert !== false) clearAlert();
     closeDialog();
-    if (route.indexOf("staf-") === 0 && route !== "staf-login" && !state.staffSession) {
+    var requestedRoute = route;
+    var returnTo = options.returnTo;
+    if (staffRoutes.includes(route) && !state.staffSession) {
+      returnTo = route;
       route = "staf-login";
+    } else if ((route === "profil" || route === "pesanan") && !state.buyerSession) {
+      returnTo = route;
+      route = "masuk";
+    } else if (route === "staf-login" && state.staffSession) {
+      route = "staf-dashboard";
+    } else if (route === "masuk" && state.buyerSession) {
+      route = "profil";
     }
-    if (state.route !== route) document.getElementById("app-view").replaceChildren();
+    var routeChanged = state.route !== route;
+    if (routeChanged) document.getElementById("app-view").replaceChildren();
     state.route = route;
-    window.location.hash = "#" + route;
+    var hash = "#" + route;
+    if (options.replace || route !== requestedRoute || window.location.hash === hash) {
+      window.history.replaceState(returnTo ? { returnTo: returnTo } : null, "", hash);
+    } else {
+      window.history.pushState(returnTo ? { returnTo: returnTo } : null, "", hash);
+    }
     var menuBtn = document.getElementById("mobile-menu-btn");
     var menuPanel = document.getElementById("nav-utama-panel");
     if (menuBtn && menuPanel) {
       menuBtn.setAttribute("aria-expanded", "false");
       menuPanel.classList.remove("is-open");
     }
-    renderNav();
-    renderRoute();
+    if (routeChanged && resetAlert !== false) window.scrollTo(0, 0);
+    updateNavAndRoute();
   }
 
   function renderProductCardHtml(p) {
@@ -404,41 +519,170 @@
       showAlert("Jumlah melebihi stok tersedia (" + product.stock + " unit).", "error");
       return;
     }
-    saveJson("liolio-buyer-cart", state.buyerCart);
+    saveJson(cartKey(), state.buyerCart);
     renderNav();
     showAlert(product.name + " ditambahkan ke keranjang belanja.", "success");
   }
 
+  function animateHero(root) {
+    var motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    var button = root.querySelector("#hero-motion");
+    var title = root.querySelector(".hero-title-text");
+    var phrases = [
+      { element: title, text: title.textContent, speed: 36 },
+      { element: root.querySelector(".hero-copy-text"), speed: 22 },
+      { element: root.querySelector(".hero-detail-text"), speed: 18 }
+    ];
+    phrases.forEach(function (phrase) { phrase.text = phrase.element.textContent; });
+    var index = 0;
+    var paused = false;
+    var frame, timer;
+
+    function stop() {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    }
+
+    function play(lines) {
+      var start;
+      function tick(now) {
+        if (start === undefined) start = now;
+        var elapsed = now - start;
+        var pending = false;
+        for (var line of lines) {
+          var length = Math.max(0, Math.min(line.text.length, Math.floor(elapsed / line.speed)));
+          if (line.element.textContent.length !== length) line.element.textContent = line.text.slice(0, length);
+          if (length < line.text.length) pending = true;
+          elapsed -= line.speed * line.text.length + 110;
+        }
+        if (pending) frame = requestAnimationFrame(tick);
+      }
+      lines.forEach(function (line) { line.element.textContent = ""; });
+      frame = requestAnimationFrame(tick);
+      timer = setTimeout(next, 8000);
+    }
+
+    function next() {
+      index = (index + 1) % heroTitles.length;
+      phrases[0].text = heroTitles[index];
+      play(phrases.slice(0, 1));
+    }
+
+    function updateMotion() {
+      stop();
+      button.hidden = motion.matches;
+      button.textContent = paused ? "Lanjutkan animasi" : "Jeda animasi";
+      phrases.forEach(function (phrase) { phrase.element.textContent = phrase.text; });
+      if (!paused && !motion.matches) timer = setTimeout(next, 8000);
+    }
+
+    button.addEventListener("click", function () {
+      paused = !paused;
+      updateMotion();
+    });
+    motion.addEventListener("change", updateMotion);
+    if (!motion.matches) {
+      button.hidden = false;
+      play(phrases);
+    }
+    return function () {
+      stop();
+      motion.removeEventListener("change", updateMotion);
+    };
+  }
+
+  function recommendProducts(products) {
+    var cartIds = new Set(state.buyerCart.map(function (item) { return item.productId; }));
+    var inCart = products.filter(function (product) { return cartIds.has(product.id); });
+    var platforms = new Set(inCart.map(function (product) { return product.platform; }));
+    var categories = new Set(inCart.map(function (product) { return product.category; }));
+    function affinity(product) {
+      return (platforms.has(product.platform) ? 2 : 0) + (categories.has(product.category) ? 1 : 0);
+    }
+    var ranked = products.filter(function (product) { return product.stock > 0 && !cartIds.has(product.id); })
+      .sort(function (a, b) { return affinity(b) - affinity(a) || b.soldCount - a.soldCount; });
+    var seen = new Set();
+    var firstByCategory = ranked.filter(function (product) {
+      if (seen.has(product.category)) return false;
+      seen.add(product.category);
+      return true;
+    });
+    var featuredIds = new Set(firstByCategory.map(function (product) { return product.id; }));
+    return firstByCategory.concat(ranked.filter(function (product) { return !featuredIds.has(product.id); })).slice(0, 7);
+  }
+
+  function renderProductShelf(id, title, products, sort) {
+    if (!products.length) return "";
+    return '<section class="product-shelf" aria-labelledby="' + id + '-title">'
+      + '<div class="section-bar"><h2 id="' + id + '-title">' + title + '</h2></div><div class="product-shelf-row">'
+      + '<button type="button" class="btn icon-button shelf-arrow shelf-arrow-prev" data-shelf-direction="-1" aria-label="Geser ke kiri" aria-controls="' + id + '">&larr;</button>'
+      + '<div class="product-shelf-track" id="' + id + '" tabindex="0" role="region" aria-labelledby="' + id + '-title">'
+      + products.map(renderProductCardHtml).join("")
+      + '<div class="card shelf-end"><button type="button" class="btn btn-primary" data-shelf-sort="' + sort
+      + '" data-nav="katalog">Lihat lainnya &rarr;</button></div></div>'
+      + '<button type="button" class="btn icon-button shelf-arrow shelf-arrow-next" data-shelf-direction="1" aria-label="Geser ke kanan" aria-controls="' + id + '">&rarr;</button>'
+      + '</div></section>';
+  }
+
+  function renderCategoryTile(category, label, attributes, hint) {
+    var [tone, icon] = categoryArt.get(category.toLowerCase()) || categoryArt.get("semua");
+    return '<button type="button" class="cat-tile cat-tile-' + tone + '"' + attributes
+      + '><span class="cat-name">' + esc(label) + '</span>'
+      + (hint ? '<span class="cat-meta">' + esc(hint) + '</span>' : "")
+      + '<svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">'
+      + icon + '</svg></button>';
+  }
+
   async function renderBeranda(root) {
     var products = await apiFetch("/api/products?sortBy=terlaris");
-    var topFour = products.slice(0, 4);
+    var popular = products.filter(function (product) { return product.soldCount > 0; }).slice(0, 7);
+    var recommended = recommendProducts(products);
+    var title = esc(heroTitles[0]);
+    var copy = "Konsol, game fisik, dan aksesori siap dibeli.";
+    var detail = "Cari berdasarkan platform dan kondisi, lalu cek stok sebelum checkout.";
     root.innerHTML =
       '<section class="hero-grid" aria-labelledby="judul-hero">'
-      + '<div><h1 id="judul-hero" class="hero-title">Upgrade Setup &amp; Koleksi Game Favoritmu.</h1>'
-      + '<p class="hero-copy">Konsol, game fisik, dan aksesori siap dibeli.</p>'
-      + '<div class="hero-cta-row"><button type="button" class="btn btn-primary" data-nav="katalog">Belanja Katalog</button></div></div>'
+      + '<div class="hero-intro"><h1 id="judul-hero" class="hero-title"><span class="sr-only">' + title + '</span>'
+      + '<span class="hero-text-space" aria-hidden="true">' + title + '</span><span class="hero-title-text" aria-hidden="true">' + title + '</span></h1>'
+      + '<p class="hero-copy"><span class="sr-only">' + copy + '</span><span class="hero-text-space" aria-hidden="true">' + copy
+      + '</span><span class="hero-copy-text" aria-hidden="true">' + copy + '</span></p>'
+      + '<p class="hero-detail"><span class="sr-only">' + detail + '</span><span class="hero-text-space" aria-hidden="true">' + detail
+      + '</span><span class="hero-detail-text" aria-hidden="true">' + detail + '</span></p>'
+      + '<div class="hero-cta-row"><button type="button" class="btn btn-primary" data-nav="katalog">Belanja Katalog</button>'
+      + '<button type="button" class="btn btn-outline" id="hero-motion" hidden>Jeda animasi</button></div></div>'
       + '<div class="category-matrix">'
-      + '<button type="button" class="cat-tile cat-tile-indigo" style="position:relative; overflow:hidden;" data-cat-jump="Konsol"><span class="cat-name">Konsol</span><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="position:absolute; right:14px; bottom:10px; opacity:0.22; pointer-events:none;"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4m-2-2v4m8-3h.01M18 13h.01"/></svg></button>'
-      + '<button type="button" class="cat-tile cat-tile-sky" style="position:relative; overflow:hidden;" data-cat-jump="Game"><span class="cat-name">Game</span><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="position:absolute; right:14px; bottom:10px; opacity:0.22; pointer-events:none;"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg></button>'
-      + '<button type="button" class="cat-tile cat-tile-mint" style="position:relative; overflow:hidden;" data-cat-jump="Aksesori"><span class="cat-name">Aksesori</span><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="position:absolute; right:14px; bottom:10px; opacity:0.22; pointer-events:none;"><path d="M6 11h4m-2-2v4m7-2h.01M17 13h.01"/><rect x="2" y="7" width="20" height="10" rx="5"/></svg></button>'
-      + '<button type="button" class="cat-tile cat-tile-amber" style="position:relative; overflow:hidden;" data-nav="bantuan"><span class="cat-name">Garansi &amp; Retur</span><span class="cat-meta">Klaim 7 Hari &rarr;</span><svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="position:absolute; right:14px; bottom:10px; opacity:0.22; pointer-events:none;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></button>'
+      + ["Konsol", "Game", "Aksesori"].map(function (category) {
+        return renderCategoryTile(category, category, ' data-cat-jump="' + category + '"');
+      }).join("")
+      + renderCategoryTile("Garansi & Retur", "Garansi & Retur", ' data-nav="bantuan"', "Klaim 7 Hari →")
       + "</div></section>"
       + '<section class="trust-strip">'
       + '<article class="trust-item"><h2>100% Original &amp; Teruji</h2><p>Unit baru dan bekas terawat lulus uji fungsi.</p></article>'
       + '<article class="trust-item"><h2>Garansi Tukar Unit 7 Hari</h2><p>Tukar unit atau servis dengan bukti foto/video.</p></article>'
       + '<article class="trust-item"><h2>Hanya Stok Tersedia</h2><p>Ready stock, mendukung QRIS, Debit, dan Tunai.</p></article>'
       + "</section>"
-      + '<section aria-labelledby="judul-unggulan"><div class="section-bar"><div><h2 id="judul-unggulan">Produk Terlaris</h2></div><button type="button" class="btn btn-outline btn-sm" data-nav="katalog">Lihat Semua Katalog</button></div>'
-      + '<div class="product-grid">' + topFour.map(renderProductCardHtml).join("") + "</div></section>";
+      + renderProductShelf("produk-terlaris", "Produk Terlaris", popular, "terlaris")
+      + renderProductShelf("rekomendasi-produk", "Rekomendasi Produk", recommended, "kode");
 
     root.querySelectorAll("[data-cat-jump]").forEach(function (el) {
       el.addEventListener("click", function () {
-        state.catalogFilter.category = el.getAttribute("data-cat-jump");
-        state.catalogFilter.platform = "SEMUA";
+        state.catalogFilter = { ...catalogDefaults, category: el.getAttribute("data-cat-jump") };
         navigate("katalog");
       });
     });
-    bindProductCardEvents(root, topFour);
+    root.querySelectorAll("[data-shelf-direction]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var track = root.querySelector("#" + button.getAttribute("aria-controls"));
+        var direction = Number(button.getAttribute("data-shelf-direction"));
+        track.scrollBy({ left: track.clientWidth * direction, behavior: "auto" });
+      });
+    });
+    root.querySelectorAll("[data-shelf-sort]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        state.catalogFilter = { ...catalogDefaults, sortBy: button.getAttribute("data-shelf-sort") };
+      });
+    });
+    bindProductCardEvents(root, products);
   }
 
   async function renderKatalog(root) {
@@ -454,41 +698,51 @@
       apiFetch("/api/products?" + q.toString()),
       apiFetch("/api/categories")
     ]);
-    var catOpts = '<option value="SEMUA">Semua Kategori</option>' + (categories || []).map(function (c) {
-      return '<option value="' + esc(c.name) + '">' + esc(c.name) + "</option>";
+    var categoryTiles = ["SEMUA"].concat(categories.map(function (category) { return category.name; }))
+      .map(function (category) {
+        var label = category === "SEMUA" ? "Semua Kategori" : category;
+        return renderCategoryTile(category, label, ' data-catalog-category="' + esc(category) + '" aria-pressed="'
+          + (category === f.category) + '"');
     }).join("");
     root.innerHTML =
       '<div class="page-head"><div><h1>Katalog Game &amp; Konsol</h1></div></div>'
-      + '<form class="filter-bar" id="form-katalog">'
-      + '<div class="field-group field-group-grow"><label for="kat-q">Cari Produk</label><input type="search" id="kat-q" value="' + esc(f.keyword) + '" placeholder="Cari PS5, Switch, Mario, stik, atau kode PRD-001..."></div>'
-      + '<div class="field-group"><label for="kat-cat">Kategori</label><select id="kat-cat">' + catOpts + '</select></div>'
+      + '<form class="catalog-filters" id="form-katalog" aria-label="Filter katalog">'
+      + '<div class="catalog-categories" role="group" aria-label="Kategori">' + categoryTiles + '</div>'
+      + '<div class="field-group catalog-search"><label for="kat-q">Cari Produk</label><input type="search" id="kat-q" value="' + esc(f.keyword) + '" placeholder="Cari produk atau kode, misalnya PRD-001"></div>'
       + '<div class="field-group"><label for="kat-plat">Platform</label><select id="kat-plat"><option value="SEMUA">Semua Platform</option><option value="PS5">PS5</option><option value="SWITCH">SWITCH</option><option value="PS4">PS4</option><option value="PS2">PS2</option><option value="PS1">PS1</option><option value="PS Vita">PS Vita</option></select></div>'
       + '<div class="field-group"><label for="kat-kond">Kondisi</label><select id="kat-kond"><option value="SEMUA">Semua Kondisi</option><option value="Baru">Baru</option><option value="Bekas">Bekas Terawat</option></select></div>'
       + '<div class="field-group"><label for="kat-urut">Urutkan</label><select id="kat-urut"><option value="kode">Kode Produk</option><option value="terlaris">Paling Laris</option><option value="termurah">Harga Terendah</option><option value="termahal">Harga Tertinggi</option></select></div>'
-      + '<div class="row-actions"><button type="submit" class="btn btn-primary">Terapkan</button><button type="button" class="btn btn-outline" id="btn-kat-reset">Reset</button></div>'
+      + '<div class="row-actions catalog-filter-actions"><button type="submit" class="btn btn-primary">Terapkan</button><button type="button" class="btn btn-outline" id="btn-kat-reset">Reset</button></div>'
       + "</form>"
       + (products.length === 0
         ? '<div class="empty-state"><h2>Tidak ada produk yang cocok</h2><p>Ubah kata kunci atau reset filter kategori dan platform.</p><button type="button" class="btn btn-primary" id="btn-kat-reset2">Tampilkan Semua</button></div>'
         : '<div class="product-grid">' + products.map(renderProductCardHtml).join("") + "</div>");
 
-    root.querySelector("#kat-cat").value = f.category;
     root.querySelector("#kat-plat").value = f.platform;
     root.querySelector("#kat-kond").value = f.conditionStatus;
     root.querySelector("#kat-urut").value = f.sortBy;
 
-    root.querySelector("#form-katalog").addEventListener("submit", function (e) {
-      e.preventDefault();
+    function applyFilters(category) {
       state.catalogFilter = {
         keyword: root.querySelector("#kat-q").value,
-        category: root.querySelector("#kat-cat").value,
+        category: category,
         platform: root.querySelector("#kat-plat").value,
         conditionStatus: root.querySelector("#kat-kond").value,
         sortBy: root.querySelector("#kat-urut").value
       };
       renderRoute();
+    }
+    root.querySelector("#form-katalog").addEventListener("submit", function (e) {
+      e.preventDefault();
+      applyFilters(f.category);
+    });
+    root.querySelectorAll("[data-catalog-category]").forEach(function (tile) {
+      tile.addEventListener("click", function () {
+        applyFilters(tile.getAttribute("data-catalog-category"));
+      });
     });
     var resetFn = function () {
-      state.catalogFilter = { keyword: "", category: "SEMUA", platform: "SEMUA", conditionStatus: "SEMUA", sortBy: "kode" };
+      state.catalogFilter = { ...catalogDefaults };
       renderRoute();
     };
     root.querySelector("#btn-kat-reset").addEventListener("click", resetFn);
@@ -496,7 +750,7 @@
     bindProductCardEvents(root, products);
   }
 
-  function renderKeranjang(root) {
+  async function renderKeranjang(root) {
     if (state.buyerCart.length === 0) {
       root.innerHTML =
         '<div class="page-head"><div><h1>Keranjang &amp; Checkout</h1></div></div>'
@@ -504,42 +758,59 @@
       return;
     }
 
+    var version = renderVersion;
+    var products = await apiFetch("/api/products");
+    if (version !== renderVersion) return;
+    var stockById = new Map(products.map(function (p) { return [p.id, p]; }));
+    var refreshed = state.buyerCart.map(function (item) {
+      var product = stockById.get(item.productId);
+      return Object.assign({}, item, { maxStock: product ? product.stock : 0,
+        sellingPrice: product ? product.sellingPrice : item.sellingPrice });
+    });
+    if (JSON.stringify(refreshed) !== JSON.stringify(state.buyerCart)) {
+      state.buyerCart = refreshed;
+      saveJson(cartKey(), refreshed);
+    }
     var total = state.buyerCart.reduce(function (s, i) { return s + i.sellingPrice * i.quantity; }, 0);
-    var bu = state.buyerUser || {};
+    var shortage = state.buyerCart.some(function (i) { return i.quantity > i.maxStock; });
+    var bu = state.checkoutDraft || state.buyerUser || {};
+    var payment = bu.payment || "QRIS";
+    var totalRow = '<div class="checkout-total"><span>Total Pembayaran</span><strong>' + rp(total) + '</strong></div>';
     var rows = state.buyerCart.map(function (it) {
-      return '<div class="cart-row">'
+      return '<div class="cart-row checkout-item">'
         + '<div><div class="row-actions" style="margin-bottom:4px;"><span class="chip chip-indigo">' + esc(it.platform) + '</span><span class="mono" style="font-size:0.8rem; color:var(--text-muted);">' + esc(it.productId) + '</span></div>'
         + '<div style="font-weight:700;">' + esc(it.name) + '</div>'
-        + '<div style="font-size:0.84rem; color:var(--text-muted);">' + rp(it.sellingPrice) + " / unit (Stok: " + it.maxStock + ")</div></div>"
+        + '<div class="item-price-note">' + rp(it.sellingPrice) + " / unit &middot; Stok " + it.maxStock + "</div>"
+        + (it.quantity > it.maxStock ? '<div class="cart-stock-warning">' + (it.maxStock ? "Kurangi jumlah untuk melanjutkan." : "Stok habis. Hapus produk ini untuk melanjutkan.") + '</div>' : "") + "</div>"
         + '<div class="row-actions"><div class="qty-control">'
         + '<button type="button" class="qty-btn" data-cart-delta="-1" data-cart-id="' + esc(it.productId) + '" aria-label="Kurangi">-</button>'
         + '<span style="min-width:28px; text-align:center; font-weight:800;">' + it.quantity + "</span>"
-        + '<button type="button" class="qty-btn" data-cart-delta="1" data-cart-id="' + esc(it.productId) + '" aria-label="Tambah">+</button>'
+        + '<button type="button" class="qty-btn" data-cart-delta="1" data-cart-id="' + esc(it.productId) + '" aria-label="Tambah"' + (it.quantity >= it.maxStock ? " disabled" : "") + '>+</button>'
         + '</div><div style="text-align:right; min-width:120px;"><div style="font-weight:800; color:var(--logo-indigo);">' + rp(it.sellingPrice * it.quantity) + "</div>"
         + '<button type="button" class="btn btn-danger-soft btn-sm" style="margin-top:4px;" data-cart-del="' + esc(it.productId) + '">Hapus</button></div></div></div>';
     }).join("");
+
+    var checkoutPanel = !state.buyerUser
+      ? '<section class="card checkout-panel"><h2>Ringkasan Pesanan</h2>' + totalRow
+        + '<button type="button" class="btn btn-primary btn-block" id="btn-checkout-login">Masuk untuk Checkout</button></section>'
+      : '<section class="card checkout-panel"><h2>Pengiriman &amp; Pembayaran</h2>'
+        + '<form class="form-stack" id="form-checkout">'
+        + '<div class="form-grid-2"><div class="field-group"><label for="co-nama">Nama Penerima</label><input type="text" id="co-nama" autocomplete="shipping name" maxlength="100" required value="' + esc(bu.name || "") + '"></div>'
+        + '<div class="field-group"><label for="co-hp">No. WhatsApp / HP</label><input type="tel" id="co-hp" autocomplete="shipping tel" maxlength="20" required value="' + esc(bu.phone || "") + '"></div></div>'
+        + '<div class="field-group"><label for="co-email">Email Penerima</label><input type="email" id="co-email" autocomplete="shipping email" maxlength="100" required value="' + esc(bu.email || "") + '"></div>'
+        + '<div class="field-group"><label for="co-alamat">Alamat</label><textarea id="co-alamat" autocomplete="shipping street-address" maxlength="1000" required>' + esc(bu.address || "") + '</textarea></div>'
+        + '<fieldset class="checkout-payment"><legend>Metode Pembayaran</legend><div class="radio-pills">'
+        + [["QRIS", "QRIS"], ["Debit", "Debit"], ["Tunai", "Bayar di Toko"]].map(function (method, index) {
+          return '<div class="radio-pill"><input type="radio" id="co-pay-' + index + '" name="coMetode" value="' + method[0] + '"'
+            + (payment === method[0] ? ' checked' : '') + '><label for="co-pay-' + index + '">' + method[1] + '</label></div>';
+        }).join("") + '</div></fieldset>' + totalRow
+        + '<button type="submit" class="btn btn-primary btn-block"' + (shortage ? ' disabled' : '') + '>Buat Pesanan</button></form></section>';
 
     root.innerHTML =
       '<div class="page-head"><div><h1>Keranjang &amp; Checkout</h1></div><button type="button" class="btn btn-outline btn-sm" data-nav="katalog">+ Tambah Produk Lain</button></div>'
       + '<div class="split-layout">'
       + '<section class="card"><h2>Produk Pilihan (' + state.buyerCart.length + " item)</h2>" + rows + "</section>"
-      + '<section class="card card-elevated"><h2>Detail Pengiriman &amp; Pembayaran</h2>'
-      + '<form class="form-stack" id="form-checkout">'
-      + '<div class="form-grid-2"><div class="field-group"><label for="co-nama">Nama Penerima</label><input type="text" id="co-nama" maxlength="100" required value="' + esc(bu.name || "") + '" placeholder="Nama penerima"></div>'
-      + '<div class="field-group"><label for="co-hp">No. WhatsApp / HP</label><input type="text" id="co-hp" maxlength="20" required value="' + esc(bu.phone || "") + '" placeholder="08xxxxxxxxxx"></div></div>'
-      + '<div class="field-group"><label for="co-email">Email Penerima</label><input type="email" id="co-email" maxlength="100" required value="' + esc(bu.email || "") + '" placeholder="nama@email.com"></div>'
-      + '<div class="field-group"><label for="co-alamat">Alamat</label><textarea id="co-alamat" maxlength="1000" required placeholder="Alamat lengkap">' + esc(bu.address || "") + "</textarea></div>"
-      + '<fieldset style="border:none; padding:0; margin:0;"><legend style="font-size:0.85rem; font-weight:700; margin-bottom:8px;">Metode Pembayaran</legend>'
-      + '<div class="radio-pills">'
-      + '<div class="radio-pill"><input type="radio" id="co-qris" name="coMetode" value="QRIS" checked><label for="co-qris">QRIS</label></div>'
-      + '<div class="radio-pill"><input type="radio" id="co-deb" name="coMetode" value="Debit"><label for="co-deb">Debit</label></div>'
-      + '<div class="radio-pill"><input type="radio" id="co-tun" name="coMetode" value="Tunai"><label for="co-tun">Bayar di Toko</label></div>'
-      + "</div></fieldset>"
-      + '<div class="row-actions" style="justify-content:space-between; padding-top:10px; border-top:1px solid var(--border);"><span style="font-weight:700;">Total Pembayaran</span><span class="product-price" style="font-size:1.5rem;">' + rp(total) + "</span></div>"
-      + (state.buyerUser
-        ? '<button type="submit" class="btn btn-primary btn-block">Buat Pesanan Sekarang</button>'
-        : '<div class="card" style="padding:12px; background:var(--amber-soft); color:var(--amber-soft-ink); font-size:0.88rem;">Silakan masuk ke akun pembeli terlebih dahulu untuk melakukan checkout.</div><button type="button" class="btn btn-primary btn-block" id="btn-checkout-login">Masuk / Daftar untuk Checkout</button>')
-      + "</form></section></div>";
+      + checkoutPanel + "</div>";
 
     root.querySelectorAll("[data-cart-delta]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -549,9 +820,9 @@
         if (idx < 0) return;
         var next = state.buyerCart[idx].quantity + delta;
         if (next <= 0) state.buyerCart.splice(idx, 1);
-        else if (next > state.buyerCart[idx].maxStock) return showAlert("Stok tersedia hanya " + state.buyerCart[idx].maxStock + " unit.", "error");
+        else if (delta > 0 && next > state.buyerCart[idx].maxStock) return showAlert("Stok tersedia hanya " + state.buyerCart[idx].maxStock + " unit.", "error");
         else state.buyerCart[idx].quantity = next;
-        saveJson("liolio-buyer-cart", state.buyerCart);
+        saveJson(cartKey(), state.buyerCart);
         renderNav();
         renderRoute();
       });
@@ -561,26 +832,35 @@
       btn.addEventListener("click", function () {
         var id = btn.getAttribute("data-cart-del");
         state.buyerCart = state.buyerCart.filter(function (x) { return x.productId !== id; });
-        saveJson("liolio-buyer-cart", state.buyerCart);
+        saveJson(cartKey(), state.buyerCart);
         renderNav();
         renderRoute();
       });
     });
 
     var loginButton = root.querySelector("#btn-checkout-login");
-    if (loginButton) loginButton.addEventListener("click", function () {
-      state.buyerReturnRoute = "keranjang";
-      navigate("masuk");
-    });
+    if (loginButton) {
+      loginButton.addEventListener("click", function () {
+        navigate("masuk", true, { returnTo: "keranjang" });
+      });
+      return;
+    }
 
-    root.querySelector("#form-checkout").addEventListener("submit", async function (e) {
+    var form = root.querySelector("#form-checkout");
+    form.addEventListener("input", function () {
+      state.checkoutDraft = {
+        name: form.querySelector("#co-nama").value,
+        phone: form.querySelector("#co-hp").value,
+        email: form.querySelector("#co-email").value,
+        address: form.querySelector("#co-alamat").value,
+        payment: form.querySelector("input[name='coMetode']:checked").value
+      };
+    });
+    form.addEventListener("submit", async function (e) {
       e.preventDefault();
-      if (!state.buyerUser) {
-        showAlert("Silakan login terlebih dahulu sebelum checkout.", "error");
-        navigate("masuk");
-        return;
-      }
-      var submit = e.currentTarget.querySelector('[type="submit"]');
+      var ownerKey = cartKey();
+      var token = currentToken(state.buyerSession);
+      var submit = form.querySelector('[type="submit"]');
       if (submit.disabled) return;
       submit.disabled = true;
       try {
@@ -598,10 +878,21 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         });
-        state.buyerCart = [];
-        saveJson("liolio-buyer-cart", []);
-        showAlert("Pesanan " + order.receiptNumber + " berhasil dibuat!", "success");
-        navigate("pesanan", false);
+        var latest = ownerKey === cartKey() ? state.buyerCart : loadJson(ownerKey, []);
+        var purchased = new Map(payload.items.map(function (i) { return [i.productId, i.quantity]; }));
+        var remaining = latest.map(function (item) {
+          return Object.assign({}, item, { quantity: item.quantity - (purchased.get(item.productId) || 0) });
+        }).filter(function (item) { return item.quantity > 0; });
+        saveJson(ownerKey, remaining);
+        if (ownerKey === cartKey()) {
+          state.buyerCart = remaining;
+          renderNav();
+        }
+        if (token === currentToken(state.buyerSession) && state.route === "keranjang") {
+          state.checkoutDraft = null;
+          showAlert("Pesanan " + order.receiptNumber + " berhasil dibuat.", "success");
+          navigate("pesanan", false);
+        }
       } catch (err) {
         showAlert(err.message, "error");
       } finally { submit.disabled = false; }
@@ -789,101 +1080,103 @@
   }
 
   function renderMasuk(root) {
-    var staffLoginPage = state.route === "staf-login";
+    var staffLogin = state.route === "staf-login";
+    var forCheckout = !staffLogin && loginDestination(false) === "keranjang";
     root.innerHTML =
-      '<div class="auth-box"><div class="card card-elevated">'
-      + '<h1 style="text-align:center; font-size:1.75rem; margin-bottom:18px;">' + (staffLoginPage ? "Masuk Staf" : "Masuk ke LioLio.id") + '</h1>'
-      + (staffLoginPage ? "" : '<div class="tab-bar" style="display:grid; grid-template-columns:1fr 1fr;"><button type="button" class="tab-link active" id="tab-bm" style="justify-content:center;">Masuk</button><button type="button" class="tab-link" id="tab-bd" style="justify-content:center;">Daftar</button></div>')
+      '<section class="auth-box card card-elevated" aria-labelledby="auth-title">'
+      + '<div class="auth-header"><h1 id="auth-title">' + (staffLogin ? "Masuk Staf" : "Akun Pembeli") + '</h1>'
+      + (forCheckout ? '<p>Masuk atau daftar untuk melanjutkan checkout.</p>' : "") + '</div>'
+      + (staffLogin ? "" : '<div class="auth-tabs"><button type="button" class="tab-link" id="tab-bm" aria-pressed="true">Masuk</button><button type="button" class="tab-link" id="tab-bd" aria-pressed="false">Daftar</button></div>')
       + '<div id="buyer-auth-slot"></div>'
-      + "</div></div>";
+      + (staffLogin ? '<div class="auth-footer"><a href="#beranda" data-nav="beranda">Kembali ke Toko</a></div>' : "")
+      + "</section>";
 
     var slot = root.querySelector("#buyer-auth-slot");
-    function showLoginForm() {
-      if (!staffLoginPage) {
-        root.querySelector("#tab-bm").classList.add("active");
-        root.querySelector("#tab-bd").classList.remove("active");
+    var loginTab = root.querySelector("#tab-bm");
+    var registerTab = root.querySelector("#tab-bd");
+
+    function showForm(register) {
+      if (!staffLogin) {
+        loginTab.classList.toggle("active", !register);
+        loginTab.setAttribute("aria-pressed", String(!register));
+        registerTab.classList.toggle("active", register);
+        registerTab.setAttribute("aria-pressed", String(register));
       }
-      slot.innerHTML =
-        '<form class="form-stack" id="form-b-login">'
-        + '<div class="field-group"><label for="bl-email">' + (staffLoginPage ? "Username atau ID Staf" : "Email atau Username") + '</label><input type="text" id="bl-email" autocomplete="username" required></div>'
-        + '<div class="field-group"><label for="bl-pass">Kata Sandi</label><input type="password" id="bl-pass" required placeholder="Masukkan Kata Sandi"></div>'
-        + '<button type="submit" class="btn btn-primary btn-block">Masuk Sekarang</button></form>';
-      slot.querySelector("#form-b-login").addEventListener("submit", async function (e) {
+      if (register) {
+        slot.innerHTML = '<form class="form-stack" id="form-b-reg">'
+          + '<div class="field-group"><label for="br-nama">Nama Lengkap</label><input type="text" id="br-nama" name="name" autocomplete="name" maxlength="100" required></div>'
+          + '<div class="field-group"><label for="br-email">Email</label><input type="email" id="br-email" name="email" autocomplete="email" maxlength="100" required></div>'
+          + '<div class="field-group"><label for="br-hp">No. WhatsApp / HP</label><input type="tel" id="br-hp" name="phone" autocomplete="tel" maxlength="20" required></div>'
+          + '<div class="field-group"><label for="br-pass">Kata Sandi</label><input type="password" id="br-pass" name="password" autocomplete="new-password" required></div>'
+          + '<div class="field-group"><label for="br-alamat">Alamat</label><textarea id="br-alamat" name="address" autocomplete="street-address" maxlength="1000" required></textarea></div>'
+          + '<p class="alert alert-error auth-error" role="alert" hidden></p><button type="submit" class="btn btn-primary btn-block">Daftar</button></form>';
+      } else {
+        var inputType = staffLogin ? "text" : "email";
+        slot.innerHTML = '<form class="form-stack" id="form-b-login">'
+          + '<div class="field-group"><label for="bl-email">' + (staffLogin ? "Username atau ID Staf" : "Email") + '</label>'
+          + '<input type="' + inputType + '" id="bl-email" name="username" autocomplete="username" autocapitalize="none" maxlength="100" required></div>'
+          + '<div class="field-group"><label for="bl-pass">Kata Sandi</label><input type="password" id="bl-pass" name="password" autocomplete="current-password" required></div>'
+          + '<p class="alert alert-error auth-error" role="alert" hidden></p><button type="submit" class="btn btn-primary btn-block">Masuk</button></form>';
+      }
+
+      var form = slot.querySelector("form");
+      form.addEventListener("submit", async function (e) {
         e.preventDefault();
-        var u = slot.querySelector("#bl-email").value.trim();
-        var p = slot.querySelector("#bl-pass").value;
+        var submit = form.querySelector('button[type="submit"]');
+        var error = form.querySelector(".auth-error");
+        if (submit.disabled) return;
+        var payload = Object.fromEntries(new FormData(form));
+        if (!register) payload.username = payload.username.trim();
+        var path = staffLogin ? "/api/auth/login" : register ? "/api/auth/customer/register" : "/api/auth/customer/login";
+        var destination = loginDestination(staffLogin, staffLogin ? "staf-dashboard" : register ? "profil" : "pesanan");
+        submit.disabled = true;
+        if (loginTab) {
+          loginTab.disabled = true;
+          registerTab.disabled = true;
+        }
+        submit.textContent = register ? "Mendaftar..." : "Memeriksa...";
+        error.hidden = true;
+        clearAlert();
         try {
-          var staffLogin = state.route === "staf-login" || !u.includes("@");
-          var session = await apiFetch(staffLogin ? "/api/auth/login" : "/api/auth/customer/login", {
+          var session = await apiFetch(path, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username: u, password: p })
+            body: JSON.stringify(payload)
           });
-          if (staffLogin) {
-            state.staffSession = session;
-            saveJson("liolio-staff-session", session);
-            navigate("staf-dashboard", false);
-          } else {
-            setBuyerSession(session);
-            navigate(state.buyerReturnRoute || "pesanan", false);
-            state.buyerReturnRoute = null;
-          }
+          if (!form.isConnected) return;
+          if (staffLogin) setStaffSession(session);
+          else setBuyerSession(session, true);
+          if (register) showAlert("Akun pembeli berhasil dibuat.", "success");
+          navigate(destination, false, { replace: true });
         } catch (err) {
-          showAlert(err.message, "error");
+          if (form.isConnected) {
+            error.textContent = err.message;
+            error.hidden = false;
+          }
+        } finally {
+          submit.disabled = false;
+          if (loginTab) {
+            loginTab.disabled = false;
+            registerTab.disabled = false;
+          }
+          submit.textContent = register ? "Daftar" : "Masuk";
         }
       });
     }
 
-    function showRegisterForm() {
-      root.querySelector("#tab-bd").classList.add("active");
-      root.querySelector("#tab-bm").classList.remove("active");
-      slot.innerHTML =
-        '<form class="form-stack" id="form-b-reg">'
-        + '<div class="field-group"><label for="br-nama">Nama Lengkap</label><input type="text" id="br-nama" required placeholder="Nama lengkap"></div>'
-        + '<div class="field-group"><label for="br-email">Email</label><input type="email" id="br-email" required placeholder="nama@email.com"></div>'
-        + '<div class="field-group"><label for="br-hp">No. WhatsApp / HP</label><input type="text" id="br-hp" required placeholder="08xxxxxxxxxx"></div>'
-        + '<div class="field-group"><label for="br-pass">Kata Sandi</label><input type="password" id="br-pass" required placeholder="Kata sandi akun"></div>'
-        + '<div class="field-group"><label for="br-alamat">Alamat</label><textarea id="br-alamat" required placeholder="Alamat lengkap"></textarea></div>'
-        + '<button type="submit" class="btn btn-primary btn-block">Daftar Sekarang</button></form>';
-      slot.querySelector("#form-b-reg").addEventListener("submit", async function (e) {
-        e.preventDefault();
-        try {
-          var user = await apiFetch("/api/auth/customer/register", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name: slot.querySelector("#br-nama").value,
-              email: slot.querySelector("#br-email").value,
-              phone: slot.querySelector("#br-hp").value,
-              password: slot.querySelector("#br-pass").value,
-              address: slot.querySelector("#br-alamat").value
-            })
-          });
-          setBuyerSession(user);
-          showAlert("Akun pembeli berhasil dibuat.", "success");
-          navigate(state.buyerReturnRoute || "profil", false);
-          state.buyerReturnRoute = null;
-        } catch (err) { showAlert(err.message, "error"); }
-      });
+    if (!staffLogin) {
+      loginTab.addEventListener("click", function () { showForm(false); slot.querySelector("input").focus(); });
+      registerTab.addEventListener("click", function () { showForm(true); slot.querySelector("input").focus(); });
     }
-
-    if (!staffLoginPage) {
-      root.querySelector("#tab-bm").addEventListener("click", showLoginForm);
-      root.querySelector("#tab-bd").addEventListener("click", showRegisterForm);
-    }
-    showLoginForm();
+    showForm(false);
   }
 
   function renderProfil(root) {
-    if (!state.buyerUser) {
-      navigate("masuk");
-      return;
-    }
     var u = state.buyerUser;
     root.innerHTML =
       '<div class="card card-elevated" style="max-width:720px; margin:0 auto;">'
       + '<div class="row-actions" style="justify-content:space-between; width:100%; margin-bottom:18px;">'
-      + '<div><span class="chip chip-mint" style="margin-bottom:6px;">Member Aktif (' + esc(u.id) + ")</span><h1>" + esc(u.name) + '</h1><p class="page-lead">' + esc(u.email) + " | " + esc(u.phone) + "</p></div>"
+      + '<div class="account-heading"><h1>' + esc(u.name) + '</h1><p class="page-lead">' + esc(u.email) + " | " + esc(u.phone) + "</p></div>"
       + '<button type="button" class="btn btn-danger-soft btn-sm" id="btn-buyer-logout">Keluar Akun</button></div>'
       + '<h2>Informasi Pengiriman Tersimpan</h2>'
       + '<form class="form-stack" id="form-profil" style="margin-top:12px;">'
@@ -897,10 +1190,14 @@
     root.querySelector("#btn-buyer-logout").addEventListener("click", function () {
       setBuyerSession(null);
       showAlert("Anda telah keluar dari akun pembeli.", "success");
-      navigate("masuk", false);
+      navigate("masuk", false, { replace: true });
     });
     root.querySelector("#form-profil").addEventListener("submit", async function (e) {
       e.preventDefault();
+      var token = currentToken(state.buyerSession);
+      var submit = e.currentTarget.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      submit.disabled = true;
       try {
         var updated = await apiFetch("/api/store/profile", {
           method: "PUT",
@@ -912,11 +1209,13 @@
             address: root.querySelector("#pf-alamat").value
           })
         });
-        setBuyerSession({ token: state.buyerSession.token, customer: updated });
-        renderNav();
-        renderRoute();
+        if (token !== currentToken(state.buyerSession)) return;
+        setBuyerSession({ token: token, customer: updated });
+        state.checkoutDraft = null;
+        updateNavAndRoute();
         showAlert("Profil pengiriman berhasil diperbarui.", "success");
-      } catch (err) { showAlert(err.message, "error"); }
+      } catch (err) { if (root.isConnected) showAlert(err.message, "error"); }
+      finally { submit.disabled = false; }
     });
   }
 
@@ -1826,6 +2125,10 @@
   }
 
   async function renderRoute() {
+    if (stopHeroAnimation) {
+      stopHeroAnimation();
+      stopHeroAnimation = null;
+    }
     var version = ++renderVersion;
     var app = document.getElementById("app-view");
     var root = document.createElement("div");
@@ -1835,7 +2138,7 @@
         return;
       }
       if (state.route === "katalog") await renderKatalog(root);
-      else if (state.route === "keranjang") renderKeranjang(root);
+      else if (state.route === "keranjang") await renderKeranjang(root);
       else if (state.route === "pesanan") await renderPesanan(root);
       else if (state.route === "bantuan") await renderBantuan(root);
       else if (state.route === "masuk") renderMasuk(root);
@@ -1887,7 +2190,10 @@
       else if (state.route === "staf-laporan") await renderStafLaporan(root);
       else if (state.route === "staf-master") await renderStafLaporan(root, true);
       else await renderBeranda(root);
-      if (version === renderVersion) app.replaceChildren(root);
+      if (version === renderVersion) {
+        app.replaceChildren(root);
+        if (root.querySelector(".hero-intro")) stopHeroAnimation = animateHero(root);
+      }
     } catch (err) {
       if (version === renderVersion) {
         app.replaceChildren();
@@ -1896,15 +2202,18 @@
     }
   }
 
-  document.addEventListener("DOMContentLoaded", function () {
+  document.addEventListener("DOMContentLoaded", async function () {
     document.body.addEventListener("click", function (ev) {
       var navEl = ev.target.closest("[data-nav]");
-      if (navEl) {
+      if (navEl && !(navEl.matches("a") && (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey))) {
         ev.preventDefault();
         navigate(navEl.getAttribute("data-nav"));
       }
     });
 
+    document.getElementById("theme-toggle").addEventListener("click", function () {
+      applyTheme(state.theme === "dark" ? "light" : "dark");
+    });
     var menuBtn = document.getElementById("mobile-menu-btn");
     var menuPanel = document.getElementById("nav-utama-panel");
     menuBtn.addEventListener("click", function () {
@@ -1929,13 +2238,31 @@
 
     window.addEventListener("hashchange", function () {
       var hashRoute = (window.location.hash || "").replace(/^#/, "") || "beranda";
-      if (hashRoute !== state.route) {
-        navigate(hashRoute, false);
+      if (hashRoute !== "konten-utama" && hashRoute !== state.route) {
+        navigate(hashRoute, true, { replace: true, returnTo: (window.history.state || {}).returnTo });
       }
     });
 
-    var initial = (window.location.hash || "").replace(/^#/, "");
-    if (initial) state.route = initial;
-    navigate(state.route, false);
+    window.addEventListener("storage", function (e) {
+      if (e.key === buyerSessionKey || e.key === staffSessionKey || e.key === null) {
+        var buyer = loadJson(buyerSessionKey, null);
+        var staff = loadJson(staffSessionKey, null);
+        setBuyerSession(buyer);
+        setStaffSession(staff);
+        navigate(state.route, false, { replace: true, returnTo: (window.history.state || {}).returnTo });
+      } else if (e.key === cartKey()) {
+        state.buyerCart = loadJson(cartKey(), []);
+        renderNav();
+        if (state.route === "keranjang") renderRoute();
+      }
+    });
+
+    var sessionChecks = [];
+    if (state.staffSession) sessionChecks.push(apiFetch("/api/staff/session", undefined, true));
+    if (state.buyerSession) sessionChecks.push(apiFetch("/api/store/session", undefined, true));
+    await Promise.allSettled(sessionChecks);
+    var initial = window.location.hash.slice(1);
+    navigate(initial && initial !== "konten-utama" ? initial : "beranda", false,
+      { replace: true, returnTo: (window.history.state || {}).returnTo });
   });
 })();

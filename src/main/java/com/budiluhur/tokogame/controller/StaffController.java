@@ -83,6 +83,11 @@ public class StaffController {
         this.productRepository = productRepository;
     }
 
+    @GetMapping("/session")
+    public ResponseEntity<Void> checkSession() {
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/dashboard")
     public Map<String, Object> getDashboard(@AuthenticationPrincipal StaffPrincipal principal) {
         Map<String, Object> data = new LinkedHashMap<>();

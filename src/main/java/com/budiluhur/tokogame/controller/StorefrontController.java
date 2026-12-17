@@ -85,6 +85,11 @@ public class StorefrontController {
         return salesService.getCustomerOrders(customerId);
     }
 
+    @GetMapping("/store/session")
+    public ResponseEntity<Void> checkSession() {
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/store/returns")
     public List<ReturnClaim> getBuyerReturns(@AuthenticationPrincipal String customerId) {
         return returnClaimService.getCustomerReturns(customerId);
