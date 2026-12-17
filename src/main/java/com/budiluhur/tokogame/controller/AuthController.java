@@ -13,6 +13,7 @@ import com.budiluhur.tokogame.service.CatalogService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,25 +31,34 @@ public class AuthController {
     private final CustomerRepository customerRepository;
     private final CatalogService catalogService;
     private final JwtUtils jwtUtils;
+    private final PasswordEncoder passwordEncoder;
+
+    public record CustomerSession(String token, Customer customer) {}
 
     public AuthController(
             EmployeeRepository employeeRepository,
             CustomerRepository customerRepository,
             CatalogService catalogService,
-            JwtUtils jwtUtils) {
+            JwtUtils jwtUtils,
+            PasswordEncoder passwordEncoder) {
         this.employeeRepository = employeeRepository;
         this.customerRepository = customerRepository;
         this.catalogService = catalogService;
         this.jwtUtils = jwtUtils;
+        this.passwordEncoder = passwordEncoder;
     }
 
     @PostMapping("/login")
     public ResponseEntity<?> staffLogin(@Valid @RequestBody LoginRequest request) {
         Employee emp = employeeRepository.findActiveByIdentifier(request.getUsername().trim())
                 .orElse(null);
-        if (emp == null || !request.getPassword().equals(emp.getPassword())) {
+        if (emp == null || !matches(request.getPassword(), emp.getPassword())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("error", "Username/ID staf atau kata sandi tidak sesuai."));
+        }
+        if (!isEncoded(emp.getPassword())) {
+            emp.setPassword(passwordEncoder.encode(request.getPassword()));
+            employeeRepository.save(emp);
         }
         String token = jwtUtils.generateToken(emp.getUsername(), emp.getRole(), emp.getId());
         return ResponseEntity.ok(new AuthResponse(
@@ -59,22 +69,38 @@ public class AuthController {
     @PostMapping("/customer/login")
     public ResponseEntity<?> customerLogin(@Valid @RequestBody LoginRequest request) {
         Customer c = customerRepository.findByEmailIgnoreCase(request.getUsername().trim()).orElse(null);
-        if (c == null || c.getPassword() == null || !request.getPassword().equals(c.getPassword())) {
+        if (c == null || !matches(request.getPassword(), c.getPassword())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("error", "Email atau kata sandi pembeli tidak sesuai."));
         }
-        return ResponseEntity.ok(c);
+        if (!isEncoded(c.getPassword())) {
+            c.setPassword(passwordEncoder.encode(request.getPassword()));
+            customerRepository.save(c);
+        }
+        return ResponseEntity.ok(customerSession(c));
     }
 
     @PostMapping("/customer/register")
-    public ResponseEntity<Customer> customerRegister(@Valid @RequestBody CustomerRequest request) {
+    public ResponseEntity<CustomerSession> customerRegister(@Valid @RequestBody CustomerRequest request) {
         if (request.getEmail() == null || request.getEmail().isBlank()) {
             throw new BusinessValidationException("Email wajib diisi saat mendaftar.");
         }
-        if (customerRepository.findByEmailIgnoreCase(request.getEmail().trim()).isPresent()) {
-            throw new BusinessValidationException("Email tersebut sudah terdaftar. Silakan masuk dengan akun Anda.");
+        if (request.getPassword() == null || request.getPassword().isBlank()) {
+            throw new BusinessValidationException("Kata sandi wajib diisi saat mendaftar.");
         }
         Customer saved = catalogService.saveCustomer(null, request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(saved);
+        return ResponseEntity.status(HttpStatus.CREATED).body(customerSession(saved));
+    }
+
+    private CustomerSession customerSession(Customer customer) {
+        return new CustomerSession(jwtUtils.generateCustomerToken(customer.getId()), customer);
+    }
+
+    private boolean matches(String raw, String stored) {
+        return stored != null && (isEncoded(stored) ? passwordEncoder.matches(raw, stored) : stored.equals(raw));
+    }
+
+    private boolean isEncoded(String value) {
+        return value.startsWith("$2a$") || value.startsWith("$2b$") || value.startsWith("$2y$");
     }
 }

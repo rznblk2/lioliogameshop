@@ -4,6 +4,7 @@ import com.budiluhur.tokogame.model.Product;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -23,4 +24,10 @@ public interface ProductRepository extends JpaRepository<Product, String> {
 
     @Query("SELECT COALESCE(SUM(d.quantity), 0) FROM SalesOrderDetail d WHERE d.productId = :productId")
     Long sumSoldQuantityByProductId(@Param("productId") String productId);
+
+    boolean existsByCategoryIgnoreCase(String category);
+
+    @Modifying
+    @Query("update Product p set p.category = :name where lower(p.category) = lower(:oldName)")
+    void renameCategory(String oldName, String name);
 }

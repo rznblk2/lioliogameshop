@@ -531,12 +531,6 @@ h3 {
 .cat-tile-mint { background: var(--mint-soft); color: var(--mint-soft-ink); }
 .cat-tile-amber { background: var(--amber-soft); color: var(--amber-soft-ink); }
 
-.cat-kicker {
-  font-size: 0.74rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
 .cat-name {
   font-size: 1.22rem;
   font-weight: 800;

@@ -20,7 +20,9 @@ public class JwtUtils {
     public JwtUtils(
             @Value("${app.jwt.secret}") String secret,
             @Value("${app.jwt.expiration-ms}") long jwtExpirationMs) {
-        this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.signingKey = secret.isBlank()
+                ? Keys.secretKeyFor(SignatureAlgorithm.HS256)
+                : Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.jwtExpirationMs = jwtExpirationMs;
     }
 
@@ -43,12 +45,7 @@ public class JwtUtils {
                 .getBody();
     }
 
-    public boolean isValidToken(String token) {
-        try {
-            parseClaims(token);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+    public String generateCustomerToken(String customerId) {
+        return generateToken(customerId, "CUSTOMER", null);
     }
 }

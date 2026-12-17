@@ -1,10 +1,12 @@
 package com.budiluhur.tokogame.dto;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -26,9 +28,14 @@ public class SalesOrderRequest {
 
     private LocalDate saleDate;
     private String customerId;
+    @Size(max = 100)
     private String customerName;
+    @Size(max = 20)
     private String customerPhone;
+    @Email(message = "Format email penerima tidak valid")
+    @Size(max = 100)
     private String customerEmail;
+    @Size(max = 1000)
     private String customerAddress;
 
     @NotBlank(message = "Metode pembayaran wajib dipilih")
@@ -38,7 +45,7 @@ public class SalesOrderRequest {
 
     @Valid
     @NotEmpty(message = "Daftar produk pada transaksi tidak boleh kosong")
-    private List<OrderItemInput> items;
+    private List<@NotNull OrderItemInput> items;
 
     public LocalDate getSaleDate() { return saleDate; }
     public void setSaleDate(LocalDate saleDate) { this.saleDate = saleDate; }

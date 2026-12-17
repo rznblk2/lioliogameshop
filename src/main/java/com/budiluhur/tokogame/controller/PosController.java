@@ -1,8 +1,7 @@
 package com.budiluhur.tokogame.controller;
 
 import com.budiluhur.tokogame.dto.SalesOrderRequest;
-import com.budiluhur.tokogame.model.Customer;
-import com.budiluhur.tokogame.model.Product;
+import com.budiluhur.tokogame.dto.PublicProduct;
 import com.budiluhur.tokogame.model.SalesOrder;
 import com.budiluhur.tokogame.service.CatalogService;
 import com.budiluhur.tokogame.service.SalesService;
@@ -25,6 +24,8 @@ import java.util.List;
 @RequestMapping("/api/pos")
 public class PosController {
 
+    public record CustomerOption(String id, String name) {}
+
     private final CatalogService catalogService;
     private final SalesService salesService;
 
@@ -34,15 +35,18 @@ public class PosController {
     }
 
     @GetMapping("/products")
-    public List<Product> getPosProducts(
+    public List<PublicProduct> getPosProducts(
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String category) {
-        return catalogService.getProducts(keyword, category, null, null, null);
+        return catalogService.getProducts(keyword, category, null, null, null)
+                .stream().map(PublicProduct::new).toList();
     }
 
     @GetMapping("/customers")
-    public List<Customer> getPosCustomers() {
-        return catalogService.getCustomers(null, true);
+    public List<CustomerOption> getPosCustomers() {
+        return catalogService.getCustomers(null, true).stream()
+                .map(c -> new CustomerOption(c.getId(), c.getName()))
+                .toList();
     }
 
     @PostMapping("/checkout")

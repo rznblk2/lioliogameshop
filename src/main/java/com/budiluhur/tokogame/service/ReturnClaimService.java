@@ -8,12 +8,15 @@ import com.budiluhur.tokogame.model.SalesOrderDetail;
 import com.budiluhur.tokogame.repository.ReturnClaimRepository;
 import com.budiluhur.tokogame.repository.SalesOrderRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.util.UUID;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
@@ -24,6 +27,8 @@ public class ReturnClaimService {
 
     private static final Set<String> IMAGE_EXTS = Set.of("jpg", "jpeg", "png", "webp", "gif");
     private static final Set<String> VIDEO_EXTS = Set.of("mp4", "webm", "mov", "ogg");
+    private static final Set<String> STATUSES = Set.of("Diproses", "Selesai", "Ditolak");
+    private static final Set<String> RESOLUTIONS = Set.of("Tukar Unit Baru", "Servis Garansi", "Refund");
 
     private final ReturnClaimRepository returnClaimRepository;
     private final SalesOrderRepository salesOrderRepository;
@@ -45,6 +50,15 @@ public class ReturnClaimService {
         return returnClaimRepository.findAllByOrderByReturnDateDescIdDesc();
     }
 
+    public List<ReturnClaim> getCustomerReturns(String customerId) {
+        return returnClaimRepository.findCustomerReturns(customerId);
+    }
+
+    public boolean canViewMedia(String customerId, String filename) {
+        return returnClaimRepository.countCustomerMedia(customerId, "api/returns/media/" + filename) > 0;
+    }
+
+    @Transactional
     public ReturnClaim submitReturn(
             String receiptNumber,
             String productId,
@@ -54,20 +68,35 @@ public class ReturnClaimService {
             String status,
             LocalDate returnDate,
             MultipartFile mediaFile,
-            boolean mediaRequired) {
+            String customerId) {
 
-        SalesOrder order = salesOrderRepository.findById(receiptNumber)
+        SalesOrder order = salesOrderRepository.findForUpdate(receiptNumber.trim())
+                .filter(s -> customerId == null || customerId.equals(s.getCustomerId()))
                 .orElseThrow(() -> new ResourceNotFoundException("Nota penjualan '" + receiptNumber + "' tidak ditemukan."));
+        LocalDate date = returnDate != null ? returnDate : LocalDate.now();
+        if (date.isBefore(order.getSaleDate()) || date.isAfter(LocalDate.now())
+                || (customerId != null && date.isAfter(order.getSaleDate().plusDays(7)))) {
+            throw new BusinessValidationException("Tanggal retur di luar periode pengajuan.");
+        }
+        if (reason.isBlank() || reason.length() > 2000) {
+            throw new BusinessValidationException("Isi alasan retur dengan maksimal 2.000 karakter.");
+        }
+        if (!STATUSES.contains(status) || !RESOLUTIONS.contains(resolutionType)) {
+            throw new BusinessValidationException("Status atau penyelesaian retur tidak valid.");
+        }
+        String productCode = productId.trim();
 
         int boughtQty = order.getItems().stream()
-                .filter(i -> i.getProductId().equalsIgnoreCase(productId))
+                .filter(i -> i.getProductId().equalsIgnoreCase(productCode))
                 .mapToInt(SalesOrderDetail::getQuantity)
                 .sum();
         if (boughtQty <= 0) {
             throw new BusinessValidationException("Produk '" + productId + "' tidak terdaftar pada nota '" + receiptNumber + "'.");
         }
-        if (quantity == null || quantity <= 0 || quantity > boughtQty) {
-            throw new BusinessValidationException("Jumlah unit retur harus antara 1 sampai " + boughtQty + " unit sesuai nota.");
+        int remaining = boughtQty - claimedQuantity(order.getReceiptNumber(), productCode, null);
+        if (quantity == null || quantity <= 0 || (!"Ditolak".equals(status) && quantity > remaining)
+                || quantity > boughtQty) {
+            throw new BusinessValidationException("Sisa unit yang masih dapat diajukan: " + Math.max(0, remaining) + ".");
         }
 
         String returnId = salesService.nextMonthlyCode(
@@ -76,31 +105,51 @@ public class ReturnClaimService {
         );
 
         String[] storedMedia = storeMediaFile(mediaFile, returnId);
-        if (mediaRequired && storedMedia == null) {
+        if (customerId != null && storedMedia == null) {
             throw new BusinessValidationException("Wajib melampirkan foto atau video bukti kendala produk.");
         }
 
         ReturnClaim claim = new ReturnClaim();
         claim.setId(returnId);
-        claim.setReturnDate(returnDate != null ? returnDate : LocalDate.now());
+        claim.setReturnDate(date);
         claim.setReceiptNumber(order.getReceiptNumber());
-        claim.setProductId(productId.trim());
+        claim.setProductId(productCode);
         claim.setQuantity(quantity);
         claim.setReason(reason.trim());
         if (storedMedia != null) {
             claim.setMediaPath(storedMedia[0]);
             claim.setMediaType(storedMedia[1]);
         }
-        claim.setResolutionType((resolutionType == null || resolutionType.isBlank()) ? "Tukar Unit Baru" : resolutionType.trim());
-        claim.setStatus((status == null || status.isBlank()) ? "Diproses" : status.trim());
+        claim.setResolutionType(resolutionType);
+        claim.setStatus(status);
         return returnClaimRepository.save(claim);
     }
 
+    @Transactional
     public ReturnClaim updateReturnStatus(String id, String status) {
+        if (status == null || !STATUSES.contains(status)) {
+            throw new BusinessValidationException("Status retur tidak valid.");
+        }
         ReturnClaim claim = returnClaimRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Data retur '" + id + "' tidak ditemukan."));
-        claim.setStatus(status.trim());
+        SalesOrder order = salesOrderRepository.findForUpdate(claim.getReceiptNumber()).orElseThrow();
+        if (!"Ditolak".equals(status)) {
+            int bought = order.getItems().stream()
+                    .filter(item -> item.getProductId().equalsIgnoreCase(claim.getProductId()))
+                    .mapToInt(SalesOrderDetail::getQuantity).sum();
+            if (claimedQuantity(order.getReceiptNumber(), claim.getProductId(), id) + claim.getQuantity() > bought) {
+                throw new BusinessValidationException("Total unit retur melebihi jumlah pembelian pada nota.");
+            }
+        }
+        claim.setStatus(status);
         return returnClaimRepository.save(claim);
+    }
+
+    private int claimedQuantity(String receipt, String product, String excludedId) {
+        return returnClaimRepository.findByReceiptNumber(receipt).stream()
+                .filter(r -> r.getProductId().equalsIgnoreCase(product)
+                        && !"Ditolak".equals(r.getStatus()) && !r.getId().equals(excludedId))
+                .mapToInt(ReturnClaim::getQuantity).sum();
     }
 
     public File getUploadDirectory() {
@@ -137,10 +186,18 @@ public class ReturnClaimService {
             throw new BusinessValidationException("Format bukti tidak didukung. Unggah foto (JPG, PNG, WEBP) atau video (MP4, WEBM, MOV).");
         }
 
-        String safeName = returnId.replaceAll("[^A-Za-z0-9_-]", "") + "_" + System.currentTimeMillis() + "." + ext;
+        String safeName = returnId + "_" + UUID.randomUUID() + "." + ext;
         File destination = new File(getUploadDirectory(), safeName);
-        try {
-            Files.copy(file.getInputStream(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    destination.delete();
+                }
+            }
+        });
+        try (var input = file.getInputStream()) {
+            Files.copy(input, destination.toPath());
         } catch (IOException e) {
             throw new BusinessValidationException("Gagal menyimpan file bukti retur: " + e.getMessage());
         }

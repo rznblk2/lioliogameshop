@@ -12,10 +12,15 @@ Aplikasi web enterprise toko game fisik, Kasir Point of Sale (POS), manajemen gu
 7. **Kasir POS Tanpa Login:** Endpoint `/api/pos/**` dan tampilan `#kasir` dapat langsung diakses tanpa perlu login.
 
 ## Cara Menjalankan
-1. Pastikan **MySQL/MariaDB** aktif pada port `3306` lalu impor skema:
+1. Gunakan **JDK 17** dan pastikan **MySQL/MariaDB** aktif pada port `3306`. Untuk instalasi baru, impor skema dan data contoh:
    ```powershell
    Get-Content .\tokogame.sql -Raw | C:\xampp\mysql\bin\mysql.exe -u root
    ```
+   Untuk database `tokogame` yang sudah berisi data, jalankan migrasi ini untuk mempertahankan transaksi dan akun lama:
+   ```powershell
+   Get-Content .\migrasi_tokogame.sql -Raw | C:\xampp\mysql\bin\mysql.exe -u root
+   ```
+   Migrasi memakai harga beli master saat ini sebagai perkiraan biaya untuk nota lama. Penjualan baru menyimpan harga beli saat transaksi.
 2. Jalankan aplikasi Spring Boot:
    ```powershell
    .\mvnw.cmd spring-boot:run
@@ -26,3 +31,7 @@ Aplikasi web enterprise toko game fisik, Kasir Point of Sale (POS), manajemen gu
    - **Login Staf & Admin (JWT):** http://localhost:8080/#staf-login
      - Role **Admin**: `admin` / `admin123`
      - Role **Karyawan**: `karyawan1` / `staf123`
+
+Pembeli dapat mendaftar dari menu **Masuk**. Setelah masuk, pembeli bisa checkout, melihat pesanan dan resi, serta mengajukan retur selama 7 hari sejak tanggal nota. Staf dapat memperbarui pengiriman dan retur dari **Transaksi**. Admin dapat menandai gaji yang diproses sebagai lunas.
+
+Jika `TOKOGAME_JWT_SECRET` kosong, aplikasi membuat kunci sesi saat dijalankan dan pengguna perlu masuk kembali setelah restart. Isi variabel tersebut dengan nilai rahasia minimal 32 byte untuk mempertahankan sesi antar-restart.

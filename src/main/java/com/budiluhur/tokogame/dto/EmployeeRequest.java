@@ -3,7 +3,6 @@ package com.budiluhur.tokogame.dto;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import java.time.LocalDate;
 
 public class EmployeeRequest {
     private String id;
@@ -48,7 +47,4 @@ public class EmployeeRequest {
     public void setBaseSalary(Integer baseSalary) { this.baseSalary = baseSalary; }
     public String getWorkStatus() { return workStatus; }
     public void setWorkStatus(String workStatus) { this.workStatus = workStatus; }
-}
-
-class PayrollRequestPlaceholder {
 }

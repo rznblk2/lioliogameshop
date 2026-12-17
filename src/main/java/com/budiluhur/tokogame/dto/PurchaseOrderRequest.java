@@ -37,7 +37,7 @@ public class PurchaseOrderRequest {
 
     @Valid
     @NotEmpty(message = "Daftar item pembelian stok tidak boleh kosong")
-    private List<PurchaseItemInput> items;
+    private List<@NotNull PurchaseItemInput> items;
 
     public LocalDate getPurchaseDate() { return purchaseDate; }
     public void setPurchaseDate(LocalDate purchaseDate) { this.purchaseDate = purchaseDate; }

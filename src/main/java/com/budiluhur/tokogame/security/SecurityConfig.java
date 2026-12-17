@@ -8,6 +8,8 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
@@ -24,6 +26,11 @@ public class SecurityConfig {
     }
 
     @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+
+    @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
@@ -34,10 +41,10 @@ public class SecurityConfig {
                         // Static frontend assets & public storefront endpoints
                         .requestMatchers("/", "/index.html", "/styles.css", "/app.js", "/favicon.ico").permitAll()
                         .requestMatchers("/api/auth/**", "/api/products/**", "/api/pos/**").permitAll()
-                        .requestMatchers("/api/store/**", "/api/returns/media/**").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        // Staff & Admin protected endpoints (JWT Bearer)
-                        .requestMatchers("/api/staff/**").authenticated()
+                        .requestMatchers("/api/store/**").hasRole("CUSTOMER")
+                        .requestMatchers("/api/staff/**").hasAnyRole("ADMIN", "KARYAWAN")
+                        .requestMatchers("/api/returns/media/**").hasAnyRole("ADMIN", "KARYAWAN", "CUSTOMER")
                         .anyRequest().permitAll()
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);

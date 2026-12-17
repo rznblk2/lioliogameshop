@@ -33,6 +33,10 @@ public class SalesOrderDetail {
     @Column(name = "harga_jual", nullable = false)
     private Integer sellingPrice;
 
+    @JsonIgnore
+    @Column(name = "harga_beli_satuan")
+    private Integer unitCost;
+
     @Column(name = "subtotal", nullable = false)
     private Integer subtotal;
 
@@ -49,6 +53,7 @@ public class SalesOrderDetail {
     public void setQuantity(Integer quantity) { this.quantity = quantity; }
     public Integer getSellingPrice() { return sellingPrice; }
     public void setSellingPrice(Integer sellingPrice) { this.sellingPrice = sellingPrice; }
+    public void setUnitCost(Integer unitCost) { this.unitCost = unitCost; }
     public Integer getSubtotal() { return subtotal; }
     public void setSubtotal(Integer subtotal) { this.subtotal = subtotal; }
 }

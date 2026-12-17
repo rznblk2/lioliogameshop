@@ -1,5 +1,6 @@
 package com.budiluhur.tokogame.service;
 
+import com.budiluhur.tokogame.exception.BusinessValidationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -18,27 +19,25 @@ public class ReportQueryService {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    public Map<String, Object> getDashboardSummary() {
+    public Map<String, Object> getDashboardSummary(boolean includeProfit) {
         Map<String, Object> summary = new LinkedHashMap<>();
         Map<String, Object> salesRow = jdbcTemplate.queryForMap(
                 "SELECT COALESCE(SUM(total_bayar), 0) AS revenue, COUNT(*) AS receiptCount FROM trx_penjualan");
-        Long grossProfit = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(untung_rugi), 0) FROM v_laporan_penjualan", Long.class);
-        Long totalExpenses = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(nominal), 0) FROM v_laporan_operasional", Long.class);
         Integer lowStockCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM master_produk WHERE stok < 5", Integer.class);
         Integer openReturnsCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM trx_retur WHERE status_retur = 'Diproses'", Integer.class);
 
-        long gross = grossProfit == null ? 0L : grossProfit;
-        long expenses = totalExpenses == null ? 0L : totalExpenses;
-
         summary.put("revenue", ((Number) salesRow.get("revenue")).longValue());
         summary.put("receiptCount", ((Number) salesRow.get("receiptCount")).intValue());
-        summary.put("grossProfit", gross);
-        summary.put("totalPayrollAndOps", expenses);
-        summary.put("netOperationalProfit", gross - expenses);
+        if (includeProfit) {
+            Long gross = jdbcTemplate.queryForObject(
+                    "SELECT COALESCE(SUM(untung_rugi), 0) FROM v_laporan_penjualan", Long.class);
+            Long expenses = jdbcTemplate.queryForObject(
+                    "SELECT COALESCE(SUM(nominal), 0) FROM v_laporan_operasional WHERE status IN ('Lunas', 'Tercatat')", Long.class);
+            summary.put("grossProfit", gross);
+            summary.put("netOperationalProfit", gross - expenses);
+        }
         summary.put("lowStockCount", lowStockCount == null ? 0 : lowStockCount);
         summary.put("openReturnsCount", openReturnsCount == null ? 0 : openReturnsCount);
         return summary;
@@ -54,20 +53,13 @@ public class ReportQueryService {
             sql.append("AND metode_bayar LIKE ? ");
             params.add("%" + paymentMethod.trim() + "%");
         }
-        if (startDate != null && !startDate.isBlank()) {
-            sql.append("AND tanggal_jual >= ? ");
-            params.add(Date.valueOf(startDate.trim()));
-        }
-        if (endDate != null && !endDate.isBlank()) {
-            sql.append("AND tanggal_jual <= ? ");
-            params.add(Date.valueOf(endDate.trim()));
-        }
+        appendDateFilter(sql, params, "tanggal_jual", startDate, endDate);
         sql.append("ORDER BY tanggal_jual DESC, no_nota DESC");
         return jdbcTemplate.queryForList(sql.toString(), params.toArray());
     }
 
     // Menggunakan v_laporan_retur berbasis id_pelanggan dan id_produk (sesuai revisi)
-    public List<Map<String, Object>> getReturnReport(String status) {
+    public List<Map<String, Object>> getReturnReport(String status, String startDate, String endDate) {
         StringBuilder sql = new StringBuilder(
                 "SELECT id_retur, tanggal_retur, no_nota, id_pelanggan, id_produk, qty_retur, "
                         + "alasan_retur, bukti_media, tipe_media, jenis_penyelesaian, status_retur "
@@ -77,6 +69,7 @@ public class ReportQueryService {
             sql.append("AND status_retur = ? ");
             params.add(status.trim());
         }
+        appendDateFilter(sql, params, "tanggal_retur", startDate, endDate);
         sql.append("ORDER BY tanggal_retur DESC, id_retur DESC");
         return jdbcTemplate.queryForList(sql.toString(), params.toArray());
     }
@@ -109,14 +102,7 @@ public class ReportQueryService {
             sql.append("AND id_supplier = ? ");
             params.add(supplierId.trim());
         }
-        if (startDate != null && !startDate.isBlank()) {
-            sql.append("AND tanggal_beli >= ? ");
-            params.add(Date.valueOf(startDate.trim()));
-        }
-        if (endDate != null && !endDate.isBlank()) {
-            sql.append("AND tanggal_beli <= ? ");
-            params.add(Date.valueOf(endDate.trim()));
-        }
+        appendDateFilter(sql, params, "tanggal_beli", startDate, endDate);
         sql.append("ORDER BY tanggal_beli DESC, no_faktur_beli DESC");
         return jdbcTemplate.queryForList(sql.toString(), params.toArray());
     }
@@ -132,5 +118,30 @@ public class ReportQueryService {
         }
         sql.append("ORDER BY tanggal DESC, id_pengeluaran DESC");
         return jdbcTemplate.queryForList(sql.toString(), params.toArray());
+    }
+
+    private void appendDateFilter(StringBuilder sql, List<Object> params, String column, String start, String end) {
+        java.time.LocalDate from = parseDate(start);
+        java.time.LocalDate to = parseDate(end);
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new BusinessValidationException("Tanggal mulai harus sebelum atau sama dengan tanggal akhir.");
+        }
+        if (from != null) {
+            sql.append("AND ").append(column).append(" >= ? ");
+            params.add(Date.valueOf(from));
+        }
+        if (to != null) {
+            sql.append("AND ").append(column).append(" <= ? ");
+            params.add(Date.valueOf(to));
+        }
+    }
+
+    private java.time.LocalDate parseDate(String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            return java.time.LocalDate.parse(value.trim());
+        } catch (java.time.format.DateTimeParseException ex) {
+            throw new BusinessValidationException("Gunakan format tanggal YYYY-MM-DD.");
+        }
     }
 }

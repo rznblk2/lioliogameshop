@@ -1,9 +1,10 @@
 package com.budiluhur.tokogame.controller;
 
 import com.budiluhur.tokogame.dto.CustomerRequest;
+import com.budiluhur.tokogame.dto.PublicProduct;
 import com.budiluhur.tokogame.dto.SalesOrderRequest;
+import com.budiluhur.tokogame.exception.BusinessValidationException;
 import com.budiluhur.tokogame.model.Customer;
-import com.budiluhur.tokogame.model.Product;
 import com.budiluhur.tokogame.model.ReturnClaim;
 import com.budiluhur.tokogame.model.SalesOrder;
 import com.budiluhur.tokogame.service.CatalogService;
@@ -12,6 +13,7 @@ import com.budiluhur.tokogame.service.SalesService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -53,60 +55,44 @@ public class StorefrontController {
     }
 
     @GetMapping("/products")
-    public List<Product> getProducts(
+    public List<PublicProduct> getProducts(
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String platform,
             @RequestParam(required = false) String conditionStatus,
             @RequestParam(required = false) String sortBy) {
-        return catalogService.getProducts(keyword, category, platform, conditionStatus, sortBy);
+        return catalogService.getProducts(keyword, category, platform, conditionStatus, sortBy)
+                .stream().map(PublicProduct::new).toList();
     }
 
     @GetMapping("/products/{id}")
-    public Product getProductById(@PathVariable String id) {
-        return catalogService.getProductById(id);
+    public PublicProduct getProductById(@PathVariable String id) {
+        return new PublicProduct(catalogService.getProductById(id));
     }
 
     @PostMapping("/store/checkout")
-    public ResponseEntity<SalesOrder> checkoutOnline(@Valid @RequestBody SalesOrderRequest request) {
+    public ResponseEntity<SalesOrder> checkoutOnline(@AuthenticationPrincipal String customerId,
+            @Valid @RequestBody SalesOrderRequest request) {
         request.setChannel("ONLINE");
+        request.setCustomerId(customerId);
+        request.setSaleDate(LocalDate.now());
         SalesOrder created = salesService.createSalesOrder(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @GetMapping("/store/orders")
-    public List<SalesOrder> getBuyerOrders(
-            @RequestParam(required = false) String customerId,
-            @RequestParam(required = false) List<String> receipts) {
-        if (customerId != null && !customerId.isBlank()) {
-            return salesService.getCustomerOrders(customerId.trim());
-        }
-        if (receipts != null && !receipts.isEmpty()) {
-            return salesService.getAllSalesOrders().stream()
-                    .filter(o -> receipts.contains(o.getReceiptNumber()))
-                    .toList();
-        }
-        return List.of();
+    public List<SalesOrder> getBuyerOrders(@AuthenticationPrincipal String customerId) {
+        return salesService.getCustomerOrders(customerId);
     }
 
     @GetMapping("/store/returns")
-    public List<ReturnClaim> getBuyerReturns(@RequestParam(required = false) String customerId) {
-        if (customerId == null || customerId.isBlank()) {
-            return List.of();
-        }
-        List<String> customerReceipts = salesService.getCustomerOrders(customerId.trim()).stream()
-                .map(SalesOrder::getReceiptNumber)
-                .toList();
-        if (customerReceipts.isEmpty()) {
-            return List.of();
-        }
-        return returnClaimService.getAllReturns(null).stream()
-                .filter(r -> customerReceipts.contains(r.getReceiptNumber()))
-                .toList();
+    public List<ReturnClaim> getBuyerReturns(@AuthenticationPrincipal String customerId) {
+        return returnClaimService.getCustomerReturns(customerId);
     }
 
     @PostMapping("/store/returns")
     public ResponseEntity<ReturnClaim> submitBuyerReturn(
+            @AuthenticationPrincipal String customerId,
             @RequestParam String receiptNumber,
             @RequestParam String productId,
             @RequestParam Integer quantity,
@@ -114,20 +100,26 @@ public class StorefrontController {
             @RequestParam(defaultValue = "Tukar Unit Baru") String resolutionType,
             @RequestParam("mediaFile") MultipartFile mediaFile) {
         ReturnClaim created = returnClaimService.submitReturn(
-                receiptNumber, productId, quantity, reason, resolutionType, "Diproses", LocalDate.now(), mediaFile, true
+                receiptNumber, productId, quantity, reason, resolutionType, "Diproses", LocalDate.now(), mediaFile, customerId
         );
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
-    @PutMapping("/store/customers/{id}")
-    public Customer updateProfile(@PathVariable String id, @Valid @RequestBody CustomerRequest request) {
-        return catalogService.saveCustomer(id, request);
+    @PutMapping("/store/profile")
+    public Customer updateProfile(@AuthenticationPrincipal String customerId, @Valid @RequestBody CustomerRequest request) {
+        if (request.getEmail() == null || request.getEmail().isBlank()) {
+            throw new BusinessValidationException("Email akun wajib diisi.");
+        }
+        return catalogService.saveCustomer(customerId, request);
     }
 
     @GetMapping("/products/media/{filename:.+}")
     public ResponseEntity<org.springframework.core.io.Resource> getProductMedia(@PathVariable String filename) {
         try {
-            java.nio.file.Path file = java.nio.file.Paths.get("uploads", "products").resolve(filename).normalize();
+            if (!filename.matches("[A-Za-z0-9_-]+\\.(?i:jpe?g|png|webp|gif)")) {
+                return ResponseEntity.notFound().build();
+            }
+            java.nio.file.Path file = java.nio.file.Paths.get("uploads", "products").resolve(filename);
             org.springframework.core.io.Resource resource = new org.springframework.core.io.UrlResource(file.toUri());
             if (!resource.exists() || !resource.isReadable()) {
                 return ResponseEntity.notFound().build();
@@ -136,6 +128,7 @@ public class StorefrontController {
             if (contentType == null) contentType = "image/png";
             return ResponseEntity.ok()
                     .header(org.springframework.http.HttpHeaders.CONTENT_TYPE, contentType)
+                    .header("X-Content-Type-Options", "nosniff")
                     .body(resource);
         } catch (Exception e) {
             return ResponseEntity.notFound().build();
