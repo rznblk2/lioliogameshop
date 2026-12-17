@@ -84,9 +84,9 @@ public class StaffController {
     }
 
     @GetMapping("/dashboard")
-    public Map<String, Object> getDashboard() {
+    public Map<String, Object> getDashboard(@AuthenticationPrincipal StaffPrincipal principal) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("stats", reportQueryService.getDashboardSummary());
+        data.put("stats", reportQueryService.getDashboardSummary("Admin".equals(principal.getRole())));
         List<SalesOrder> orders = salesService.getAllSalesOrders();
         data.put("recentSales", orders.size() > 5 ? orders.subList(0, 5) : orders);
         data.put("lowStockProducts", productRepository.findLowStockProducts());
@@ -123,27 +123,30 @@ public class StaffController {
             @RequestParam String reason,
             @RequestParam(defaultValue = "Tukar Unit Baru") String resolutionType,
             @RequestParam(defaultValue = "Diproses") String status,
-            @RequestParam(required = false) String returnDate,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(
+                    iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) LocalDate returnDate,
             @RequestParam(value = "mediaFile", required = false) MultipartFile mediaFile) {
-        LocalDate parsedDate = (returnDate != null && !returnDate.isBlank()) ? LocalDate.parse(returnDate) : LocalDate.now();
         ReturnClaim created = returnClaimService.submitReturn(
-                receiptNumber, productId, quantity, reason, resolutionType, status, parsedDate, mediaFile, false
+                receiptNumber, productId, quantity, reason, resolutionType, status, returnDate, mediaFile, null
         );
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PatchMapping("/returns/{id}/status")
     public ReturnClaim updateReturnStatus(@PathVariable String id, @RequestBody Map<String, String> body) {
-        String status = body.getOrDefault("status", "Diproses");
+        String status = body.get("status");
         return returnClaimService.updateReturnStatus(id, status);
     }
 
     // Biaya Operasional dapat dicatat oleh Admin dan Karyawan
     @GetMapping("/expenses")
-    public Map<String, Object> getExpenses(@RequestParam(required = false) String kind) {
+    public Map<String, Object> getExpenses(@RequestParam(required = false) String kind,
+            @AuthenticationPrincipal StaffPrincipal principal) {
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("expenses", staffOperationsService.getExpenses());
-        resp.put("combinedReport", reportQueryService.getOperationalReport(kind));
+        if ("Admin".equals(principal.getRole())) {
+            resp.put("combinedReport", reportQueryService.getOperationalReport(kind));
+        }
         return resp;
     }
 
@@ -173,6 +176,12 @@ public class StaffController {
     @PostMapping("/payrolls")
     public ResponseEntity<PayrollRecord> createPayroll(@Valid @RequestBody PayrollRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(staffOperationsService.createPayroll(request));
+    }
+
+    @PreAuthorize("hasRole('ADMIN')")
+    @PatchMapping("/payrolls/{id}/paid")
+    public PayrollRecord markPayrollPaid(@PathVariable String id) {
+        return staffOperationsService.markPayrollPaid(id);
     }
 
     @PreAuthorize("hasRole('ADMIN')")
@@ -218,8 +227,9 @@ public class StaffController {
     }
 
     @GetMapping("/reports/returns")
-    public List<Map<String, Object>> getReturnReport(@RequestParam(required = false) String status) {
-        return reportQueryService.getReturnReport(status);
+    public List<Map<String, Object>> getReturnReport(@RequestParam(required = false) String status,
+            @RequestParam(required = false) String startDate, @RequestParam(required = false) String endDate) {
+        return reportQueryService.getReturnReport(status, startDate, endDate);
     }
 
     @GetMapping("/reports/stock")
@@ -246,6 +256,9 @@ public class StaffController {
             @AuthenticationPrincipal StaffPrincipal principal) {
 
         boolean isAdmin = principal != null && "Admin".equalsIgnoreCase(principal.getRole());
+        if (!java.util.Set.of("stok", "pembelian", "penjualan", "retur", "operasional").contains(jenis)) {
+            throw new BusinessValidationException("Jenis laporan tidak valid.");
+        }
         if (("penjualan".equalsIgnoreCase(jenis) || "operasional".equalsIgnoreCase(jenis)) && !isAdmin) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
@@ -259,7 +272,7 @@ public class StaffController {
             }
         } else if ("retur".equalsIgnoreCase(jenis)) {
             sb.append(csvRow("ID Retur", "Tanggal Retur", "No Nota", "ID Pelanggan", "ID Produk", "Qty Retur", "Alasan Retur", "Tipe Bukti", "File Bukti", "Jenis Penyelesaian", "Status Retur"));
-            for (Map<String, Object> r : reportQueryService.getReturnReport(status)) {
+            for (Map<String, Object> r : reportQueryService.getReturnReport(status, startDate, endDate)) {
                 sb.append(csvRow(r.get("id_retur"), r.get("tanggal_retur"), r.get("no_nota"), r.get("id_pelanggan"),
                         r.get("id_produk"), r.get("qty_retur"), r.get("alasan_retur"), r.get("tipe_media"),
                         r.get("bukti_media"), r.get("jenis_penyelesaian"), r.get("status_retur")));
@@ -299,6 +312,12 @@ public class StaffController {
     }
 
     @PreAuthorize("hasRole('ADMIN')")
+    @GetMapping("/products/{id}")
+    public Product getMasterProduct(@PathVariable String id) {
+        return catalogService.getProductById(id);
+    }
+
+    @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/products")
     public ResponseEntity<Product> createMasterProduct(@Valid @RequestBody ProductRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(catalogService.createProduct(request));
@@ -319,6 +338,7 @@ public class StaffController {
 
     @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/products/{id}/image")
+    @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<Product> uploadProductImage(
             @PathVariable String id,
             @RequestParam("file") MultipartFile file) {
@@ -326,10 +346,14 @@ public class StaffController {
             throw new BusinessValidationException("File foto produk tidak boleh kosong.");
         }
         try {
-            Product product = catalogService.getProductById(id);
+            Product product = productRepository.findByIdForUpdate(id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Produk tidak ditemukan."));
             String orig = file.getOriginalFilename() == null ? "img.png" : file.getOriginalFilename();
             String ext = orig.contains(".") ? orig.substring(orig.lastIndexOf(".")).toLowerCase() : ".png";
-            String filename = id + "_" + System.currentTimeMillis() + ext;
+            if (!java.util.Set.of(".jpg", ".jpeg", ".png", ".webp", ".gif").contains(ext)) {
+                throw new BusinessValidationException("Format foto produk harus JPG, PNG, WEBP, atau GIF.");
+            }
+            String filename = java.util.UUID.randomUUID() + ext;
             java.nio.file.Path dir = java.nio.file.Paths.get("uploads", "products").toAbsolutePath();
             java.nio.file.Files.createDirectories(dir);
             java.nio.file.Path target = dir.resolve(filename);
@@ -350,27 +374,29 @@ public class StaffController {
 
     @PreAuthorize("hasRole('ADMIN')")
     @PostMapping("/categories")
+    @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<com.budiluhur.tokogame.model.Category> createMasterCategory(@RequestBody Map<String, String> body) {
-        String name = body.get("name") == null ? "" : body.get("name").trim();
-        if (name.isEmpty()) throw new BusinessValidationException("Nama kategori wajib diisi.");
+        String name = validateCategory(body);
         if (categoryRepository.existsByNameIgnoreCase(name)) throw new BusinessValidationException("Kategori sudah ada.");
-        long nextNum = categoryRepository.count() + 1;
-        String id = String.format("KAT-%03d", nextNum);
-        while (categoryRepository.existsById(id)) {
-            nextNum++;
-            id = String.format("KAT-%03d", nextNum);
-        }
+        String id = catalogService.generateNextId(categoryRepository.findAll().stream()
+                .map(com.budiluhur.tokogame.model.Category::getId).toList(), "KAT-");
         com.budiluhur.tokogame.model.Category cat = new com.budiluhur.tokogame.model.Category(id, name, body.get("description"));
         return ResponseEntity.status(HttpStatus.CREATED).body(categoryRepository.save(cat));
     }
 
     @PreAuthorize("hasRole('ADMIN')")
     @PutMapping("/categories/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public com.budiluhur.tokogame.model.Category updateMasterCategory(@PathVariable String id, @RequestBody Map<String, String> body) {
-        com.budiluhur.tokogame.model.Category cat = categoryRepository.findById(id)
+        com.budiluhur.tokogame.model.Category cat = categoryRepository.findForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Kategori tidak ditemukan."));
-        String name = body.get("name") == null ? "" : body.get("name").trim();
-        if (name.isEmpty()) throw new BusinessValidationException("Nama kategori wajib diisi.");
+        String name = validateCategory(body);
+        if (!cat.getName().equalsIgnoreCase(name) && categoryRepository.existsByNameIgnoreCase(name)) {
+            throw new BusinessValidationException("Kategori sudah ada.");
+        }
+        if (!cat.getName().equals(name)) {
+            productRepository.renameCategory(cat.getName(), name);
+        }
         cat.setName(name);
         cat.setDescription(body.get("description"));
         return categoryRepository.save(cat);
@@ -378,9 +404,27 @@ public class StaffController {
 
     @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/categories/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public ResponseEntity<Map<String, String>> deleteMasterCategory(@PathVariable String id) {
-        categoryRepository.deleteById(id);
+        var category = categoryRepository.findForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Kategori tidak ditemukan."));
+        if (productRepository.existsByCategoryIgnoreCase(category.getName())) {
+            throw new BusinessValidationException("Kategori masih dipakai oleh produk.");
+        }
+        categoryRepository.delete(category);
         return ResponseEntity.ok(Map.of("message", "Kategori berhasil dihapus."));
+    }
+
+    private String validateCategory(Map<String, String> body) {
+        String name = body.get("name") == null ? "" : body.get("name").trim();
+        if (name.isEmpty() || name.length() > 30) {
+            throw new BusinessValidationException("Nama kategori harus berisi 1 sampai 30 karakter.");
+        }
+        String description = body.get("description");
+        if (description != null && description.length() > 200) {
+            throw new BusinessValidationException("Deskripsi kategori maksimal 200 karakter.");
+        }
+        return name;
     }
 
     @GetMapping("/customers")
@@ -432,19 +476,25 @@ public class StaffController {
     }
 
     @PatchMapping("/sales/{receiptNumber}/shipping")
+    @org.springframework.transaction.annotation.Transactional
     public SalesOrder updateShipping(
             @PathVariable String receiptNumber,
             @RequestBody Map<String, String> body) {
-        SalesOrder order = salesOrderRepository.findById(receiptNumber)
+        SalesOrder order = salesOrderRepository.findForUpdate(receiptNumber)
                 .orElseThrow(() -> new ResourceNotFoundException("Nota penjualan tidak ditemukan."));
         String resi = body.get("trackingNumber") == null ? "" : body.get("trackingNumber").trim();
         String status = body.get("shippingStatus") == null ? "" : body.get("shippingStatus").trim();
-        order.setTrackingNumber(resi.isEmpty() ? null : resi);
-        if (!status.isEmpty()) {
-            order.setShippingStatus(status);
-        } else if (!resi.isEmpty()) {
-            order.setShippingStatus("Dikirim");
+        if (!"ONLINE".equals(order.getChannel())) {
+            throw new BusinessValidationException("Pengiriman hanya tersedia untuk pesanan online.");
         }
+        if (resi.length() > 80 || !java.util.Set.of("Menunggu Dikirim", "Dikirim", "Selesai").contains(status)) {
+            throw new BusinessValidationException("Nomor resi atau status pengiriman tidak valid.");
+        }
+        if ("Dikirim".equals(status) && resi.isEmpty()) {
+            throw new BusinessValidationException("Nomor resi wajib diisi untuk pesanan yang dikirim.");
+        }
+        order.setTrackingNumber(resi.isEmpty() ? null : resi);
+        order.setShippingStatus(status);
         return salesOrderRepository.save(order);
     }
 
@@ -452,7 +502,11 @@ public class StaffController {
         StringBuilder line = new StringBuilder();
         for (int i = 0; i < cols.length; i++) {
             if (i > 0) line.append(';');
-            String s = cols[i] == null ? "" : String.valueOf(cols[i]).replace("\"", "\"\"");
+            String s = cols[i] == null ? "" : String.valueOf(cols[i]);
+            if (cols[i] instanceof String && s.stripLeading().matches("(?s)^[=+@-].*")) {
+                s = "'" + s;
+            }
+            s = s.replace("\"", "\"\"");
             line.append('"').append(s).append('"');
         }
         line.append("\r\n");

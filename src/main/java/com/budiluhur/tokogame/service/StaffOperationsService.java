@@ -12,11 +12,14 @@ import com.budiluhur.tokogame.repository.EmployeeRepository;
 import com.budiluhur.tokogame.repository.OperationalExpenseRepository;
 import com.budiluhur.tokogame.repository.PayrollRepository;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @Service
 public class StaffOperationsService {
@@ -26,18 +29,20 @@ public class StaffOperationsService {
     private final OperationalExpenseRepository expenseRepository;
     private final CatalogService catalogService;
     private final SalesService salesService;
+    private final PasswordEncoder passwordEncoder;
 
     public StaffOperationsService(
             EmployeeRepository employeeRepository,
             PayrollRepository payrollRepository,
             OperationalExpenseRepository expenseRepository,
             CatalogService catalogService,
-            SalesService salesService) {
+            SalesService salesService, PasswordEncoder passwordEncoder) {
         this.employeeRepository = employeeRepository;
         this.payrollRepository = payrollRepository;
         this.expenseRepository = expenseRepository;
         this.catalogService = catalogService;
         this.salesService = salesService;
+        this.passwordEncoder = passwordEncoder;
     }
 
     public List<Employee> getEmployees(String keyword) {
@@ -55,26 +60,38 @@ public class StaffOperationsService {
                 .toList();
     }
 
+    @Transactional
     public Employee saveEmployee(String editId, EmployeeRequest request) {
+        String role = request.getRole().trim();
+        String status = request.getWorkStatus() == null ? "Aktif" : request.getWorkStatus().trim();
+        if (!Set.of("Admin", "Karyawan").contains(role) || !Set.of("Aktif", "Nonaktif").contains(status)) {
+            throw new BusinessValidationException("Role atau status kerja tidak valid.");
+        }
+        if ("KRY-001".equalsIgnoreCase(editId) && (!"Admin".equals(role) || !"Aktif".equals(status))) {
+            throw new BusinessValidationException("Admin utama harus tetap aktif dengan peran Admin.");
+        }
         Employee emp;
         if (editId == null || editId.isBlank()) {
             emp = new Employee();
             emp.setId(catalogService.generateNextId(employeeRepository.findAll().stream().map(Employee::getId).toList(), "KRY-"));
-            emp.setPassword((request.getPassword() == null || request.getPassword().isBlank()) ? "staf123" : request.getPassword());
+            if (request.getPassword() == null || request.getPassword().isBlank()) {
+                throw new BusinessValidationException("Kata sandi wajib diisi untuk akun staf baru.");
+            }
+            emp.setPassword(passwordEncoder.encode(request.getPassword()));
         } else {
             emp = employeeRepository.findById(editId)
                     .orElseThrow(() -> new ResourceNotFoundException("Karyawan '" + editId + "' tidak ditemukan."));
             if (request.getPassword() != null && !request.getPassword().isBlank()) {
-                emp.setPassword(request.getPassword());
+                emp.setPassword(passwordEncoder.encode(request.getPassword()));
             }
         }
         emp.setUsername(request.getUsername().trim());
         emp.setName(request.getName().trim());
-        emp.setRole(request.getRole().trim());
+        emp.setRole(role);
         emp.setPositionTitle(request.getPositionTitle().trim());
         emp.setPhone(request.getPhone());
         emp.setBaseSalary(request.getBaseSalary());
-        emp.setWorkStatus((request.getWorkStatus() == null || request.getWorkStatus().isBlank()) ? "Aktif" : request.getWorkStatus());
+        emp.setWorkStatus(status);
         return employeeRepository.save(emp);
     }
 
@@ -91,13 +108,17 @@ public class StaffOperationsService {
         return payrollRepository.findAllByOrderByPaymentDateDescIdDesc();
     }
 
+    @Transactional
     public PayrollRecord createPayroll(PayrollRequest request) {
         employeeRepository.findById(request.getEmployeeId())
                 .orElseThrow(() -> new ResourceNotFoundException("Karyawan '" + request.getEmployeeId() + "' tidak ditemukan."));
 
         int allowance = request.getAllowance() == null ? 0 : request.getAllowance();
         int deduction = request.getDeduction() == null ? 0 : request.getDeduction();
-        int totalSalary = Math.max(0, request.getBaseSalary() + allowance - deduction);
+        long totalSalary = Math.max(0L, (long) request.getBaseSalary() + allowance - deduction);
+        if (totalSalary > Integer.MAX_VALUE) {
+            throw new BusinessValidationException("Nominal gaji melebihi batas penyimpanan.");
+        }
 
         PayrollRecord pr = new PayrollRecord();
         pr.setId(salesService.nextMonthlyCode(payrollRepository.findAll().stream().map(PayrollRecord::getId).toList(), "GAJ-"));
@@ -107,11 +128,26 @@ public class StaffOperationsService {
         pr.setBaseSalary(request.getBaseSalary());
         pr.setAllowance(allowance);
         pr.setDeduction(deduction);
-        pr.setTotalSalary(totalSalary);
+        pr.setTotalSalary((int) totalSalary);
         pr.setPaymentMethod(request.getPaymentMethod().trim());
-        pr.setPaymentStatus((request.getPaymentStatus() == null || request.getPaymentStatus().isBlank()) ? "Lunas" : request.getPaymentStatus());
+        String status = request.getPaymentStatus() == null ? "Lunas" : request.getPaymentStatus().trim();
+        if (!Set.of("Lunas", "Diproses").contains(status)) {
+            throw new BusinessValidationException("Status pembayaran gaji tidak valid.");
+        }
+        pr.setPaymentStatus(status);
         pr.setNotes(request.getNotes());
         return payrollRepository.save(pr);
+    }
+
+    @Transactional
+    public PayrollRecord markPayrollPaid(String id) {
+        PayrollRecord payroll = payrollRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Data gaji '" + id + "' tidak ditemukan."));
+        if (!"Lunas".equals(payroll.getPaymentStatus())) {
+            payroll.setPaymentDate(LocalDate.now());
+            payroll.setPaymentStatus("Lunas");
+        }
+        return payroll;
     }
 
     public void deletePayroll(String id) {
@@ -124,6 +160,7 @@ public class StaffOperationsService {
         return expenseRepository.findAllByOrderByExpenseDateDescIdDesc();
     }
 
+    @Transactional
     public OperationalExpense createExpense(OperationalExpenseRequest request, String employeeId) {
         OperationalExpense exp = new OperationalExpense();
         exp.setId(salesService.nextMonthlyCode(expenseRepository.findAll().stream().map(OperationalExpense::getId).toList(), "OPS-"));

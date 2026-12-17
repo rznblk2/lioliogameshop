@@ -13,7 +13,7 @@ public class Category {
     @Column(name = "id", length = 20)
     private String id;
 
-    @Column(name = "nama_kategori", nullable = false, unique = true, length = 80)
+    @Column(name = "nama_kategori", nullable = false, unique = true, length = 30)
     private String name;
 
     @Column(name = "deskripsi", length = 200)

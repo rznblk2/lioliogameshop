@@ -3,20 +3,25 @@ package com.budiluhur.tokogame.dto;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 public class ProductRequest {
+    @Size(max = 10)
     private String id;
 
     @NotBlank(message = "Nama produk wajib diisi")
+    @Size(max = 100)
     private String name;
 
     @NotBlank(message = "Kategori produk wajib dipilih")
     private String category;
 
     @NotBlank(message = "Platform produk wajib dipilih")
+    @Size(max = 30)
     private String platform;
 
     @NotBlank(message = "Kondisi produk wajib dipilih")
+    @Size(max = 20)
     private String conditionStatus;
 
     @NotNull(message = "Harga jual wajib diisi")
@@ -32,7 +37,6 @@ public class ProductRequest {
     private Integer stock;
 
     private String description;
-    private String imageUrl;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -52,6 +56,4 @@ public class ProductRequest {
     public void setStock(Integer stock) { this.stock = stock; }
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
-    public String getImageUrl() { return imageUrl; }
-    public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
 }

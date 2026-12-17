@@ -34,6 +34,18 @@ public class SalesOrder {
     @Column(name = "kanal_transaksi", length = 15, nullable = false)
     private String channel;
 
+    @Column(name = "nama_penerima", length = 100)
+    private String recipientName;
+
+    @Column(name = "hp_penerima", length = 20)
+    private String recipientPhone;
+
+    @Column(name = "email_penerima", length = 100)
+    private String recipientEmail;
+
+    @Column(name = "alamat_penerima", columnDefinition = "TEXT")
+    private String recipientAddress;
+
     @OneToMany(mappedBy = "salesOrder", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     private List<SalesOrderDetail> items = new ArrayList<>();
 
@@ -52,6 +64,14 @@ public class SalesOrder {
     public void setTotalPaid(Integer totalPaid) { this.totalPaid = totalPaid; }
     public String getChannel() { return channel; }
     public void setChannel(String channel) { this.channel = channel; }
+    public String getRecipientName() { return recipientName; }
+    public void setRecipientName(String recipientName) { this.recipientName = recipientName; }
+    public String getRecipientPhone() { return recipientPhone; }
+    public void setRecipientPhone(String recipientPhone) { this.recipientPhone = recipientPhone; }
+    public String getRecipientEmail() { return recipientEmail; }
+    public void setRecipientEmail(String recipientEmail) { this.recipientEmail = recipientEmail; }
+    public String getRecipientAddress() { return recipientAddress; }
+    public void setRecipientAddress(String recipientAddress) { this.recipientAddress = recipientAddress; }
 
     @Column(name = "nomor_resi", length = 80)
     private String trackingNumber;

@@ -4,7 +4,6 @@ import com.budiluhur.tokogame.dto.PurchaseOrderRequest;
 import com.budiluhur.tokogame.dto.SalesOrderRequest;
 import com.budiluhur.tokogame.exception.BusinessValidationException;
 import com.budiluhur.tokogame.exception.ResourceNotFoundException;
-import com.budiluhur.tokogame.model.Customer;
 import com.budiluhur.tokogame.model.Product;
 import com.budiluhur.tokogame.model.PurchaseOrder;
 import com.budiluhur.tokogame.model.PurchaseOrderDetail;
@@ -20,7 +19,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Optional;
+import java.util.Comparator;
+import java.util.Set;
 
 @Service
 public class SalesService {
@@ -66,35 +66,50 @@ public class SalesService {
     // Validasi stok fisik dengan pessimistic lock agar transaksi tidak pernah melebihi stok (tanpa pre-order).
     @Transactional
     public SalesOrder createSalesOrder(SalesOrderRequest request) {
-        String channel = (request.getChannel() == null || request.getChannel().isBlank()) ? "POS" : request.getChannel().trim();
-        String prefix = "ONLINE".equalsIgnoreCase(channel) ? "INV-" : "NTA-";
+        String channel = request.getChannel();
+        boolean online = "ONLINE".equals(channel);
+        if (!Set.of("Tunai", "Debit", "QRIS", "Transfer").contains(request.getPaymentMethod().trim())) {
+            throw new BusinessValidationException("Metode pembayaran tidak valid.");
+        }
+        String prefix = online ? "INV-" : "NTA-";
         String receiptNumber = nextMonthlyCode(
                 salesOrderRepository.findAll().stream().map(SalesOrder::getReceiptNumber).toList(),
                 prefix
         );
 
-        String customerId = resolveCustomerId(request);
+        String customerId = request.getCustomerId() == null || request.getCustomerId().isBlank()
+                ? "PLG-000" : request.getCustomerId().trim();
+        if (!customerRepository.existsById(customerId)) {
+            throw new ResourceNotFoundException("Pelanggan tidak ditemukan.");
+        }
         SalesOrder order = new SalesOrder();
         order.setReceiptNumber(receiptNumber);
         order.setSaleDate(request.getSaleDate() != null ? request.getSaleDate() : LocalDate.now());
         order.setCustomerId(customerId);
         order.setPaymentMethod(request.getPaymentMethod().trim());
         order.setChannel(channel);
+        if (online) {
+            order.setRecipientName(requiredRecipientField(request.getCustomerName(), "Nama penerima"));
+            order.setRecipientPhone(requiredRecipientField(request.getCustomerPhone(), "Nomor HP penerima"));
+            order.setRecipientEmail(requiredRecipientField(request.getCustomerEmail(), "Email penerima"));
+            order.setRecipientAddress(requiredRecipientField(request.getCustomerAddress(), "Alamat penerima"));
+        }
 
-        int totalPaid = 0;
-        for (SalesOrderRequest.OrderItemInput itemInput : request.getItems()) {
-            Product product = productRepository.findByIdForUpdate(itemInput.getProductId())
+        long totalPaid = 0;
+        for (SalesOrderRequest.OrderItemInput itemInput : request.getItems().stream()
+                .sorted(Comparator.comparing(i -> i.getProductId().trim(), String.CASE_INSENSITIVE_ORDER)).toList()) {
+            Product product = productRepository.findByIdForUpdate(itemInput.getProductId().trim())
                     .orElseThrow(() -> new ResourceNotFoundException("Produk '" + itemInput.getProductId() + "' tidak ditemukan."));
 
             if (itemInput.getQuantity() > product.getStock()) {
                 throw new BusinessValidationException(
                         "Stok " + product.getName() + " hanya tersisa " + product.getStock()
-                                + " unit. Toko LioLio.id hanya melayani ready stock tanpa pre-order."
+                                + " unit."
                 );
             }
 
             int unitPrice = product.getSellingPrice();
-            int subtotal = unitPrice * itemInput.getQuantity();
+            long subtotal = (long) unitPrice * itemInput.getQuantity();
             totalPaid += subtotal;
 
             product.setStock(product.getStock() - itemInput.getQuantity());
@@ -105,11 +120,12 @@ public class SalesService {
             detail.setProductId(product.getId());
             detail.setQuantity(itemInput.getQuantity());
             detail.setSellingPrice(unitPrice);
-            detail.setSubtotal(subtotal);
+            detail.setUnitCost(product.getPurchasePrice());
+            detail.setSubtotal(checkedAmount(subtotal));
             order.getItems().add(detail);
         }
 
-        order.setTotalPaid(totalPaid);
+        order.setTotalPaid(checkedAmount(totalPaid));
         return salesOrderRepository.save(order);
     }
 
@@ -125,15 +141,20 @@ public class SalesService {
         po.setPurchaseDate(request.getPurchaseDate() != null ? request.getPurchaseDate() : LocalDate.now());
         po.setSupplierId(request.getSupplierId().trim());
 
-        int total = 0;
-        for (PurchaseOrderRequest.PurchaseItemInput itemInput : request.getItems()) {
-            Product product = productRepository.findByIdForUpdate(itemInput.getProductId())
+        long total = 0;
+        for (PurchaseOrderRequest.PurchaseItemInput itemInput : request.getItems().stream()
+                .sorted(Comparator.comparing(i -> i.getProductId().trim(), String.CASE_INSENSITIVE_ORDER)).toList()) {
+            Product product = productRepository.findByIdForUpdate(itemInput.getProductId().trim())
                     .orElseThrow(() -> new ResourceNotFoundException("Produk '" + itemInput.getProductId() + "' tidak ditemukan."));
 
-            int subtotal = itemInput.getQuantityIn() * itemInput.getUnitPurchasePrice();
+            long subtotal = (long) itemInput.getQuantityIn() * itemInput.getUnitPurchasePrice();
             total += subtotal;
 
-            product.setStock(product.getStock() + itemInput.getQuantityIn());
+            long stock = (long) product.getStock() + itemInput.getQuantityIn();
+            if (stock > Integer.MAX_VALUE) {
+                throw new BusinessValidationException("Jumlah stok melebihi batas penyimpanan.");
+            }
+            product.setStock((int) stock);
             product.setPurchasePrice(itemInput.getUnitPurchasePrice());
             productRepository.save(product);
 
@@ -142,57 +163,30 @@ public class SalesService {
             detail.setProductId(product.getId());
             detail.setQuantityIn(itemInput.getQuantityIn());
             detail.setUnitPurchasePrice(itemInput.getUnitPurchasePrice());
-            detail.setSubtotal(subtotal);
+            detail.setSubtotal(checkedAmount(subtotal));
             po.getItems().add(detail);
         }
 
-        po.setTotalAmount(total);
+        po.setTotalAmount(checkedAmount(total));
         return purchaseOrderRepository.save(po);
     }
 
-    private String resolveCustomerId(SalesOrderRequest request) {
-        if (request.getCustomerId() != null && !request.getCustomerId().isBlank()) {
-            return request.getCustomerId().trim();
+    private String requiredRecipientField(String value, String label) {
+        if (value == null || value.isBlank()) {
+            throw new BusinessValidationException(label + " wajib diisi.");
         }
-        if (request.getCustomerName() == null || request.getCustomerName().isBlank()) {
-            return "PLG-000";
+        return value.trim();
+    }
+
+    private int checkedAmount(long amount) {
+        if (amount > Integer.MAX_VALUE) {
+            throw new BusinessValidationException("Nominal transaksi melebihi batas penyimpanan.");
         }
-        if (request.getCustomerEmail() != null && !request.getCustomerEmail().isBlank()) {
-            Optional<Customer> existing = customerRepository.findByEmailIgnoreCase(request.getCustomerEmail().trim());
-            if (existing.isPresent()) {
-                Customer c = existing.get();
-                c.setName(request.getCustomerName().trim());
-                if (request.getCustomerPhone() != null && !request.getCustomerPhone().isBlank()) {
-                    c.setPhone(request.getCustomerPhone().trim());
-                }
-                if (request.getCustomerAddress() != null && !request.getCustomerAddress().isBlank()) {
-                    c.setAddress(request.getCustomerAddress().trim());
-                }
-                customerRepository.save(c);
-                return c.getId();
-            }
-        }
-        Customer c = new Customer();
-        c.setId(catalogService.generateNextId(customerRepository.findAll().stream().map(Customer::getId).toList(), "PLG-"));
-        c.setName(request.getCustomerName().trim());
-        c.setPhone(request.getCustomerPhone() != null ? request.getCustomerPhone().trim() : "-");
-        c.setEmail(request.getCustomerEmail() != null && !request.getCustomerEmail().isBlank() ? request.getCustomerEmail().trim() : null);
-        c.setPassword("pembeli123");
-        c.setAddress(request.getCustomerAddress() != null ? request.getCustomerAddress().trim() : "-");
-        return customerRepository.save(c).getId();
+        return (int) amount;
     }
 
     public String nextMonthlyCode(List<String> existingCodes, String prefixWithDash) {
         String ymPrefix = prefixWithDash + LocalDate.now().format(YM_FMT) + "-";
-        int max = 0;
-        for (String code : existingCodes) {
-            if (code != null && code.startsWith(ymPrefix)) {
-                String tail = code.substring(ymPrefix.length()).replaceAll("[^0-9]", "");
-                if (!tail.isBlank()) {
-                    max = Math.max(max, Integer.parseInt(tail));
-                }
-            }
-        }
-        return String.format("%s%03d", ymPrefix, max + 1);
+        return catalogService.generateNextId(existingCodes, ymPrefix);
     }
 }

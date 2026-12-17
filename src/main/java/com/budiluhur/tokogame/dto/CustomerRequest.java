@@ -1,16 +1,22 @@
 package com.budiluhur.tokogame.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Size;
 
 public class CustomerRequest {
     private String id;
 
     @NotBlank(message = "Nama pelanggan wajib diisi")
+    @Size(max = 100)
     private String name;
 
     @NotBlank(message = "Nomor HP wajib diisi")
+    @Size(max = 20)
     private String phone;
 
+    @Email(message = "Format email tidak valid")
+    @Size(max = 100)
     private String email;
     private String password;
 

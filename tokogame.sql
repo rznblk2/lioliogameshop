@@ -25,6 +25,22 @@ DROP TABLE IF EXISTS `master_karyawan`;
 DROP TABLE IF EXISTS `master_supplier`;
 DROP TABLE IF EXISTS `master_produk`;
 DROP TABLE IF EXISTS `master_pelanggan`;
+DROP TABLE IF EXISTS `master_kategori`;
+DROP TABLE IF EXISTS `nomor_dokumen`;
+
+CREATE TABLE `master_kategori` (
+  `id` varchar(20) NOT NULL,
+  `nama_kategori` varchar(30) NOT NULL,
+  `deskripsi` varchar(200) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kategori_nama` (`nama_kategori`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `nomor_dokumen` (
+  `awalan` varchar(20) NOT NULL,
+  `nomor` int NOT NULL,
+  PRIMARY KEY (`awalan`)
+) ENGINE=InnoDB;
 
 CREATE TABLE `master_pelanggan` (
   `id_pelanggan` varchar(10) NOT NULL,
@@ -47,6 +63,7 @@ CREATE TABLE `master_produk` (
   `harga_beli` int(11) NOT NULL DEFAULT 0,
   `stok` int(11) NOT NULL DEFAULT 0,
   `deskripsi` text DEFAULT NULL,
+  `image_url` varchar(255) DEFAULT NULL,
   PRIMARY KEY (`id_produk`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -104,6 +121,12 @@ CREATE TABLE `trx_penjualan` (
   `metode_bayar` varchar(30) DEFAULT NULL,
   `total_bayar` int(11) NOT NULL DEFAULT 0,
   `kanal_transaksi` varchar(15) NOT NULL DEFAULT 'POS',
+  `nomor_resi` varchar(80) DEFAULT NULL,
+  `status_pengiriman` varchar(40) DEFAULT 'Menunggu Dikirim',
+  `nama_penerima` varchar(100) DEFAULT NULL,
+  `hp_penerima` varchar(20) DEFAULT NULL,
+  `email_penerima` varchar(100) DEFAULT NULL,
+  `alamat_penerima` text DEFAULT NULL,
   PRIMARY KEY (`no_nota`),
   KEY `fk_penjualan_pelanggan` (`id_pelanggan`),
   CONSTRAINT `fk_penjualan_pelanggan` FOREIGN KEY (`id_pelanggan`) REFERENCES `master_pelanggan` (`id_pelanggan`) ON UPDATE CASCADE
@@ -116,6 +139,7 @@ CREATE TABLE `trx_detail_penjualan` (
   `qty` int(11) NOT NULL,
   `harga_jual` int(11) NOT NULL,
   `subtotal` int(11) NOT NULL,
+  `harga_beli_satuan` int DEFAULT NULL,
   PRIMARY KEY (`id_detail_jual`),
   KEY `fk_detail_jual_nota` (`no_nota`),
   KEY `fk_detail_jual_produk` (`id_produk`),
@@ -182,10 +206,10 @@ SELECT
   `dp`.`id_produk` AS `id_produk`,
   `pr`.`nama_produk` AS `nama_produk`,
   `dp`.`qty` AS `qty`,
-  `pr`.`harga_beli` AS `harga_beli`,
+  COALESCE(`dp`.`harga_beli_satuan`, `pr`.`harga_beli`) AS `harga_beli`,
   `dp`.`harga_jual` AS `harga_jual`,
   `dp`.`subtotal` AS `subtotal`,
-  (`dp`.`subtotal` - (`dp`.`qty` * `pr`.`harga_beli`)) AS `untung_rugi`,
+  (`dp`.`subtotal` - (`dp`.`qty` * COALESCE(`dp`.`harga_beli_satuan`, `pr`.`harga_beli`))) AS `untung_rugi`,
   `p`.`metode_bayar` AS `metode_bayar`
 FROM `trx_detail_penjualan` `dp`
 JOIN `trx_penjualan` `p` ON `dp`.`no_nota` = `p`.`no_nota`
@@ -290,6 +314,12 @@ INSERT INTO `master_produk` (`id_produk`, `nama_produk`, `kategori`, `platform`,
 ('PRD-009', 'PlayStation 4 Pro 1TB CUH-7218B', 'Konsol', 'PS4', 'Bekas', 3450000, 2850000, 5, 'Konsol PS4 Pro seri akhir CUH-7218B 1TB bekas terawat, kipas senyap, segel utuh, termasuk 1 DualShock 4 original dan kabel lengkap.'),
 ('PRD-010', 'PlayStation 1 Classic Original', 'Konsol', 'PS1', 'Bekas', 650000, 450000, 2, 'Konsol PlayStation 1 koleksi retro kondisi terawat, seluruh tombol dan pembacaan unit telah diuji tim teknisi LioLio.');
 
+INSERT IGNORE INTO `master_kategori` (`id`, `nama_kategori`)
+SELECT CONCAT('KAT-', LEFT(MD5(MIN(`kategori`)), 16)), MIN(`kategori`)
+FROM `master_produk`
+WHERE `kategori` IS NOT NULL AND TRIM(`kategori`) <> ''
+GROUP BY `kategori`;
+
 -- Data Awal Supplier
 INSERT INTO `master_supplier` (`id_supplier`, `nama_supplier`, `no_hp`, `email`, `alamat_supplier`) VALUES
 ('SUP-001', 'PT Sony Interactive Distribusi ID', '021-5501-8899', 'order@sonyidist-id.co.id', 'Kawasan Industri Pulogadung Kav. 14, Jakarta Timur'),
@@ -350,5 +380,10 @@ INSERT INTO `trx_gaji` (`id_gaji`, `tanggal_bayar`, `periode_gaji`, `id_karyawan
 INSERT INTO `trx_operasional` (`id_operasional`, `tanggal_biaya`, `kategori_biaya`, `deskripsi_biaya`, `nominal`, `metode_bayar`, `id_karyawan`, `keterangan`) VALUES
 ('OPS-202612-001', '2026-12-01', 'Listrik & Internet', 'Tagihan listrik ruko dan internet fiber Desember 2026', 850000, 'Transfer', 'KRY-001', 'Pembayaran rutin awal bulan'),
 ('OPS-202612-002', '2026-12-02', 'Kemasan & Struk', 'Pembelian bubble wrap, kardus pengiriman, dan kertas thermal POS', 275000, 'Tunai', 'KRY-002', 'Perlengkapan packing pesanan dan kasir');
+
+UPDATE `trx_detail_penjualan` d
+JOIN `master_produk` p ON p.`id_produk` = d.`id_produk`
+SET d.`harga_beli_satuan` = p.`harga_beli`
+WHERE d.`harga_beli_satuan` IS NULL;
 
 COMMIT;

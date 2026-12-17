@@ -35,18 +35,18 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Map<String, String>> handleAccessDenied(AccessDeniedException ex) {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Akses ditolak: fitur ini khusus untuk role Admin."));
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Akun ini tidak memiliki akses ke fitur tersebut."));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<Map<String, String>> handleDataIntegrity(DataIntegrityViolationException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(Map.of("error", "Data tidak dapat diubah atau dihapus karena masih terikat pada transaksi."));
+                .body(Map.of("error", "Data bentrok dengan catatan yang sudah ada atau masih terikat pada transaksi."));
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, String>> handleMaxUpload(MaxUploadSizeExceededException ex) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("error", "Ukuran file bukti foto/video melebihi batas maksimal 30MB."));
+                .body(Map.of("error", "Ukuran file melebihi batas maksimal 30 MB."));
     }
 }
