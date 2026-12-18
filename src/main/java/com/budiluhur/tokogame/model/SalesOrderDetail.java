@@ -27,6 +27,9 @@ public class SalesOrderDetail {
     @Column(name = "id_produk", length = 10, nullable = false)
     private String productId;
 
+    @Column(name = "warna", length = 40)
+    private String color;
+
     @Column(name = "qty", nullable = false)
     private Integer quantity;
 
@@ -49,6 +52,8 @@ public class SalesOrderDetail {
     public void setSalesOrder(SalesOrder salesOrder) { this.salesOrder = salesOrder; }
     public String getProductId() { return productId; }
     public void setProductId(String productId) { this.productId = productId; }
+    public String getColor() { return color; }
+    public void setColor(String color) { this.color = color; }
     public Integer getQuantity() { return quantity; }
     public void setQuantity(Integer quantity) { this.quantity = quantity; }
     public Integer getSellingPrice() { return sellingPrice; }

@@ -22,7 +22,7 @@ public interface ProductRepository extends JpaRepository<Product, String> {
     @Query("SELECT p FROM Product p WHERE p.stock < 5 ORDER BY p.stock ASC, p.id ASC")
     List<Product> findLowStockProducts();
 
-    @Query("SELECT COALESCE(SUM(d.quantity), 0) FROM SalesOrderDetail d WHERE d.productId = :productId")
+    @Query("SELECT COALESCE(SUM(d.quantity), 0) FROM SalesOrderDetail d WHERE d.productId = :productId AND d.salesOrder.paymentStatus = PAID")
     Long sumSoldQuantityByProductId(@Param("productId") String productId);
 
     boolean existsByCategoryIgnoreCase(String category);

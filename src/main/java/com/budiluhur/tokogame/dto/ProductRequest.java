@@ -4,6 +4,8 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import jakarta.validation.constraints.Pattern;
+import java.util.List;
 
 public class ProductRequest {
     @Size(max = 10)
@@ -37,6 +39,8 @@ public class ProductRequest {
     private Integer stock;
 
     private String description;
+    @Size(max = 12)
+    private List<@NotBlank @Size(max = 40) @Pattern(regexp = "[^,\\r\\n]+") String> colors;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -56,4 +60,6 @@ public class ProductRequest {
     public void setStock(Integer stock) { this.stock = stock; }
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
+    public List<String> getColors() { return colors; }
+    public void setColors(List<String> colors) { this.colors = colors; }
 }

@@ -3,11 +3,13 @@ package com.budiluhur.tokogame.controller;
 import com.budiluhur.tokogame.dto.SalesOrderRequest;
 import com.budiluhur.tokogame.dto.PublicProduct;
 import com.budiluhur.tokogame.model.SalesOrder;
+import com.budiluhur.tokogame.security.StaffPrincipal;
 import com.budiluhur.tokogame.service.CatalogService;
 import com.budiluhur.tokogame.service.SalesService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,7 +20,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
-// Endpoint Kasir POS terbuka tanpa login sesuai ketentuan operasional toko.
 @CrossOrigin(origins = "*")
 @RestController
 @RequestMapping("/api/pos")
@@ -50,9 +51,10 @@ public class PosController {
     }
 
     @PostMapping("/checkout")
-    public ResponseEntity<SalesOrder> processPosCheckout(@Valid @RequestBody SalesOrderRequest request) {
+    public ResponseEntity<SalesOrder> processPosCheckout(@Valid @RequestBody SalesOrderRequest request,
+            @AuthenticationPrincipal StaffPrincipal principal) {
         request.setChannel("POS");
-        SalesOrder created = salesService.createSalesOrder(request);
+        SalesOrder created = salesService.createSalesOrder(request, principal.getEmployeeId());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 }

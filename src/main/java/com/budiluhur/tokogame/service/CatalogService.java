@@ -225,6 +225,11 @@ public class CatalogService {
         p.setPurchasePrice(req.getPurchasePrice());
         p.setStock(req.getStock());
         p.setDescription(req.getDescription());
+        if (req.getColors() != null) {
+            var seen = new java.util.HashSet<String>();
+            p.setColors(req.getColors().stream().map(String::trim)
+                    .filter(color -> seen.add(color.toLowerCase(java.util.Locale.ROOT))).toList());
+        }
     }
 
     public String generateNextId(List<String> existingIds, String prefix) {

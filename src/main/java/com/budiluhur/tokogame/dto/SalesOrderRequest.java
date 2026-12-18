@@ -20,10 +20,15 @@ public class SalesOrderRequest {
         @Min(value = 1, message = "Jumlah beli minimal 1 unit")
         private Integer quantity;
 
+        @Size(max = 40)
+        private String color;
+
         public String getProductId() { return productId; }
         public void setProductId(String productId) { this.productId = productId; }
         public Integer getQuantity() { return quantity; }
         public void setQuantity(Integer quantity) { this.quantity = quantity; }
+        public String getColor() { return color; }
+        public void setColor(String color) { this.color = color; }
     }
 
     private LocalDate saleDate;
@@ -38,7 +43,6 @@ public class SalesOrderRequest {
     @Size(max = 1000)
     private String customerAddress;
 
-    @NotBlank(message = "Metode pembayaran wajib dipilih")
     private String paymentMethod;
 
     private String channel = "POS";

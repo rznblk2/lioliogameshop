@@ -7,6 +7,7 @@ import java.time.LocalDate;
 
 public class PayrollRequest {
     private LocalDate paymentDate;
+    private String attendanceMonth;
 
     @NotBlank(message = "Periode gaji wajib diisi")
     private String salaryPeriod;
@@ -32,6 +33,8 @@ public class PayrollRequest {
 
     public LocalDate getPaymentDate() { return paymentDate; }
     public void setPaymentDate(LocalDate paymentDate) { this.paymentDate = paymentDate; }
+    public String getAttendanceMonth() { return attendanceMonth; }
+    public void setAttendanceMonth(String attendanceMonth) { this.attendanceMonth = attendanceMonth; }
     public String getSalaryPeriod() { return salaryPeriod; }
     public void setSalaryPeriod(String salaryPeriod) { this.salaryPeriod = salaryPeriod; }
     public String getEmployeeId() { return employeeId; }

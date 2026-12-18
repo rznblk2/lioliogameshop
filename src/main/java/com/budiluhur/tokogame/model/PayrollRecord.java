@@ -29,6 +29,18 @@ public class PayrollRecord {
     @Column(name = "tunjangan", nullable = false)
     private Integer allowance;
 
+    @Column(name = "bulan_absensi", length = 7)
+    private String attendanceMonth;
+
+    @Column(name = "tunjangan_tetap")
+    private Integer fixedAllowance;
+
+    @Column(name = "uang_hadir")
+    private Integer attendanceAllowance;
+
+    @Column(name = "uang_lembur")
+    private Integer overtimeAllowance;
+
     @Column(name = "potongan", nullable = false)
     private Integer deduction;
 
@@ -59,6 +71,14 @@ public class PayrollRecord {
     public void setBaseSalary(Integer baseSalary) { this.baseSalary = baseSalary; }
     public Integer getAllowance() { return allowance; }
     public void setAllowance(Integer allowance) { this.allowance = allowance; }
+    public String getAttendanceMonth() { return attendanceMonth; }
+    public void setAttendanceMonth(String attendanceMonth) { this.attendanceMonth = attendanceMonth; }
+    public Integer getFixedAllowance() { return fixedAllowance; }
+    public void setFixedAllowance(Integer fixedAllowance) { this.fixedAllowance = fixedAllowance; }
+    public Integer getAttendanceAllowance() { return attendanceAllowance; }
+    public void setAttendanceAllowance(Integer attendanceAllowance) { this.attendanceAllowance = attendanceAllowance; }
+    public Integer getOvertimeAllowance() { return overtimeAllowance; }
+    public void setOvertimeAllowance(Integer overtimeAllowance) { this.overtimeAllowance = overtimeAllowance; }
     public Integer getDeduction() { return deduction; }
     public void setDeduction(Integer deduction) { this.deduction = deduction; }
     public Integer getTotalSalary() { return totalSalary; }

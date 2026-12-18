@@ -8,6 +8,7 @@ import com.budiluhur.tokogame.model.Customer;
 import com.budiluhur.tokogame.model.ReturnClaim;
 import com.budiluhur.tokogame.model.SalesOrder;
 import com.budiluhur.tokogame.service.CatalogService;
+import com.budiluhur.tokogame.service.OnlinePaymentService;
 import com.budiluhur.tokogame.service.ReturnClaimService;
 import com.budiluhur.tokogame.service.SalesService;
 import jakarta.validation.Valid;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,6 +29,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.UUID;
 
 @CrossOrigin(origins = "*")
 @RestController
@@ -36,6 +39,7 @@ public class StorefrontController {
     private final CatalogService catalogService;
     private final SalesService salesService;
     private final ReturnClaimService returnClaimService;
+    private final OnlinePaymentService payments;
 
     @org.springframework.beans.factory.annotation.Autowired
     private com.budiluhur.tokogame.repository.CategoryRepository categoryRepository;
@@ -43,10 +47,12 @@ public class StorefrontController {
     public StorefrontController(
             CatalogService catalogService,
             SalesService salesService,
-            ReturnClaimService returnClaimService) {
+            ReturnClaimService returnClaimService,
+            OnlinePaymentService payments) {
         this.catalogService = catalogService;
         this.salesService = salesService;
         this.returnClaimService = returnClaimService;
+        this.payments = payments;
     }
 
     @GetMapping("/categories")
@@ -71,13 +77,16 @@ public class StorefrontController {
     }
 
     @PostMapping("/store/checkout")
-    public ResponseEntity<SalesOrder> checkoutOnline(@AuthenticationPrincipal String customerId,
+    public ResponseEntity<OnlinePaymentService.Checkout> checkoutOnline(@AuthenticationPrincipal String customerId,
+            @RequestHeader(value = "Idempotency-Key", required = false) UUID checkoutKey,
             @Valid @RequestBody SalesOrderRequest request) {
-        request.setChannel("ONLINE");
-        request.setCustomerId(customerId);
-        request.setSaleDate(LocalDate.now());
-        SalesOrder created = salesService.createSalesOrder(request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+        return ResponseEntity.status(HttpStatus.CREATED).body(payments.start(customerId, checkoutKey, request));
+    }
+
+    @PostMapping("/store/orders/{receiptNumber}/payment")
+    public OnlinePaymentService.Checkout refreshPayment(@AuthenticationPrincipal String customerId,
+            @PathVariable String receiptNumber) {
+        return payments.refresh(receiptNumber, customerId);
     }
 
     @GetMapping("/store/orders")

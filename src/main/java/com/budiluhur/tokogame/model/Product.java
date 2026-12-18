@@ -5,6 +5,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+import java.util.List;
 
 @Entity
 @Table(name = "master_produk")
@@ -41,6 +42,9 @@ public class Product {
     @Column(name = "image_url", length = 255)
     private String imageUrl;
 
+    @Column(name = "opsi_warna", length = 600)
+    private String colorOptions;
+
     @Transient
     private Long soldCount = 0L;
 
@@ -67,6 +71,10 @@ public class Product {
     public void setDescription(String description) { this.description = description; }
     public String getImageUrl() { return imageUrl; }
     public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+    public List<String> getColors() {
+        return colorOptions == null || colorOptions.isBlank() ? List.of() : List.of(colorOptions.split(","));
+    }
+    public void setColors(List<String> colors) { this.colorOptions = String.join(",", colors); }
     public Long getSoldCount() { return soldCount; }
     public void setSoldCount(Long soldCount) { this.soldCount = soldCount; }
 }

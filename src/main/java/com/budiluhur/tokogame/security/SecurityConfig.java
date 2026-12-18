@@ -40,10 +40,11 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // Static frontend assets & public storefront endpoints
                         .requestMatchers("/", "/index.html", "/styles.css", "/app.js", "/favicon.ico").permitAll()
-                        .requestMatchers("/api/auth/**", "/api/products/**", "/api/pos/**").permitAll()
+                        .requestMatchers("/api/auth/**", "/api/products/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/payments/midtrans/notification").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/api/store/**").hasRole("CUSTOMER")
-                        .requestMatchers("/api/staff/**").hasAnyRole("ADMIN", "KARYAWAN")
+                        .requestMatchers("/api/staff/**", "/api/pos/**").hasAnyRole("ADMIN", "KARYAWAN")
                         .requestMatchers("/api/returns/media/**").hasAnyRole("ADMIN", "KARYAWAN", "CUSTOMER")
                         .anyRequest().permitAll()
                 )

@@ -492,6 +492,9 @@ public class StaffController {
         if (!"ONLINE".equals(order.getChannel())) {
             throw new BusinessValidationException("Pengiriman hanya tersedia untuk pesanan online.");
         }
+        if (order.getPaymentStatus() != SalesOrder.PaymentStatus.PAID) {
+            throw new BusinessValidationException("Konfirmasi pembayaran diperlukan sebelum pengiriman.");
+        }
         if (resi.length() > 80 || !java.util.Set.of("Menunggu Dikirim", "Dikirim", "Selesai").contains(status)) {
             throw new BusinessValidationException("Nomor resi atau status pengiriman tidak valid.");
         }
