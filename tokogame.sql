@@ -21,6 +21,7 @@ DROP TABLE IF EXISTS `trx_detail_penjualan`;
 DROP TABLE IF EXISTS `trx_penjualan`;
 DROP TABLE IF EXISTS `trx_detail_pembelian`;
 DROP TABLE IF EXISTS `trx_pembelian`;
+DROP TABLE IF EXISTS `trx_absensi`;
 DROP TABLE IF EXISTS `master_karyawan`;
 DROP TABLE IF EXISTS `master_supplier`;
 DROP TABLE IF EXISTS `master_produk`;
@@ -64,6 +65,7 @@ CREATE TABLE `master_produk` (
   `stok` int(11) NOT NULL DEFAULT 0,
   `deskripsi` text DEFAULT NULL,
   `image_url` varchar(255) DEFAULT NULL,
+  `opsi_warna` varchar(600) DEFAULT NULL,
   PRIMARY KEY (`id_produk`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -88,6 +90,17 @@ CREATE TABLE `master_karyawan` (
   `status_kerja` varchar(15) NOT NULL DEFAULT 'Aktif',
   PRIMARY KEY (`id_karyawan`),
   UNIQUE KEY `uk_karyawan_username` (`username`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `trx_absensi` (
+  `id_karyawan` varchar(10) NOT NULL,
+  `tanggal` date NOT NULL,
+  `mulai_shift` time DEFAULT NULL,
+  `jam_masuk` datetime DEFAULT NULL,
+  `jam_pulang` datetime DEFAULT NULL,
+  `status_lembur` varchar(12) DEFAULT NULL,
+  PRIMARY KEY (`id_karyawan`, `tanggal`),
+  CONSTRAINT `fk_absensi_karyawan` FOREIGN KEY (`id_karyawan`) REFERENCES `master_karyawan` (`id_karyawan`) ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `trx_pembelian` (
@@ -127,7 +140,17 @@ CREATE TABLE `trx_penjualan` (
   `hp_penerima` varchar(20) DEFAULT NULL,
   `email_penerima` varchar(100) DEFAULT NULL,
   `alamat_penerima` text DEFAULT NULL,
+  `id_kasir` varchar(10) DEFAULT NULL,
+  `status_bayar` varchar(16) NOT NULL DEFAULT 'PAID',
+  `midtrans_order_id` varchar(50) DEFAULT NULL,
+  `snap_token` varchar(128) DEFAULT NULL,
+  `batas_bayar` datetime(6) DEFAULT NULL,
+  `checkout_key` varchar(36) DEFAULT NULL,
+  UNIQUE KEY `uk_penjualan_midtrans` (`midtrans_order_id`),
+  UNIQUE KEY `uk_penjualan_checkout` (`id_pelanggan`, `checkout_key`),
+  KEY `idx_penjualan_bayar` (`status_bayar`, `batas_bayar`),
   PRIMARY KEY (`no_nota`),
+  CONSTRAINT `fk_penjualan_kasir` FOREIGN KEY (`id_kasir`) REFERENCES `master_karyawan` (`id_karyawan`) ON UPDATE CASCADE,
   KEY `fk_penjualan_pelanggan` (`id_pelanggan`),
   CONSTRAINT `fk_penjualan_pelanggan` FOREIGN KEY (`id_pelanggan`) REFERENCES `master_pelanggan` (`id_pelanggan`) ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -140,6 +163,7 @@ CREATE TABLE `trx_detail_penjualan` (
   `harga_jual` int(11) NOT NULL,
   `subtotal` int(11) NOT NULL,
   `harga_beli_satuan` int DEFAULT NULL,
+  `warna` varchar(40) DEFAULT NULL,
   PRIMARY KEY (`id_detail_jual`),
   KEY `fk_detail_jual_nota` (`no_nota`),
   KEY `fk_detail_jual_produk` (`id_produk`),
@@ -177,7 +201,12 @@ CREATE TABLE `trx_gaji` (
   `metode_bayar` varchar(30) NOT NULL DEFAULT 'Transfer',
   `status_bayar` varchar(20) NOT NULL DEFAULT 'Lunas',
   `keterangan` text DEFAULT NULL,
+  `bulan_absensi` varchar(7) DEFAULT NULL,
+  `tunjangan_tetap` int DEFAULT NULL,
+  `uang_hadir` int DEFAULT NULL,
+  `uang_lembur` int DEFAULT NULL,
   PRIMARY KEY (`id_gaji`),
+  UNIQUE KEY `uk_gaji_bulan_absensi` (`id_karyawan`, `bulan_absensi`),
   KEY `fk_gaji_karyawan` (`id_karyawan`),
   CONSTRAINT `fk_gaji_karyawan` FOREIGN KEY (`id_karyawan`) REFERENCES `master_karyawan` (`id_karyawan`) ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -214,7 +243,8 @@ SELECT
 FROM `trx_detail_penjualan` `dp`
 JOIN `trx_penjualan` `p` ON `dp`.`no_nota` = `p`.`no_nota`
 LEFT JOIN `master_pelanggan` `pl` ON `p`.`id_pelanggan` = `pl`.`id_pelanggan`
-JOIN `master_produk` `pr` ON `dp`.`id_produk` = `pr`.`id_produk`;
+JOIN `master_produk` `pr` ON `dp`.`id_produk` = `pr`.`id_produk`
+WHERE `p`.`status_bayar` = 'PAID';
 
 -- View Laporan Retur: menggunakan id_pelanggan dan id_produk (bukan nama) serta kolom bukti_media
 CREATE VIEW `v_laporan_retur` AS
@@ -245,7 +275,7 @@ SELECT
   COALESCE((SELECT SUM(`db`.`qty_masuk`) FROM `trx_detail_pembelian` `db` WHERE `db`.`id_produk` = `pr`.`id_produk`), 0) AS `total_masuk`,
   COALESCE((SELECT SUM(`db`.`subtotal`) FROM `trx_detail_pembelian` `db` WHERE `db`.`id_produk` = `pr`.`id_produk`), 0) AS `total_nilai_pembelian`,
   (SELECT MAX(`tb`.`tanggal_beli`) FROM `trx_detail_pembelian` `db` JOIN `trx_pembelian` `tb` ON `db`.`no_faktur_beli` = `tb`.`no_faktur_beli` WHERE `db`.`id_produk` = `pr`.`id_produk`) AS `tanggal_beli_terakhir`,
-  COALESCE((SELECT SUM(`dj`.`qty`) FROM `trx_detail_penjualan` `dj` WHERE `dj`.`id_produk` = `pr`.`id_produk`), 0) AS `total_keluar`,
+  COALESCE((SELECT SUM(`dj`.`qty`) FROM `trx_detail_penjualan` `dj` JOIN `trx_penjualan` `tj` ON `dj`.`no_nota` = `tj`.`no_nota` WHERE `tj`.`status_bayar` = 'PAID' AND `dj`.`id_produk` = `pr`.`id_produk`), 0) AS `total_keluar`,
   `pr`.`stok` AS `stok_akhir`,
   CASE WHEN `pr`.`stok` = 0 THEN 'Habis' WHEN `pr`.`stok` < 5 THEN 'Menipis' ELSE 'Aman' END AS `status_stok`
 FROM `master_produk` `pr`;

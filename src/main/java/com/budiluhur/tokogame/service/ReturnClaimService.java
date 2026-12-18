@@ -73,6 +73,9 @@ public class ReturnClaimService {
         SalesOrder order = salesOrderRepository.findForUpdate(receiptNumber.trim())
                 .filter(s -> customerId == null || customerId.equals(s.getCustomerId()))
                 .orElseThrow(() -> new ResourceNotFoundException("Nota penjualan '" + receiptNumber + "' tidak ditemukan."));
+        if (order.getPaymentStatus() != SalesOrder.PaymentStatus.PAID) {
+            throw new BusinessValidationException("Retur tersedia untuk pesanan yang sudah dibayar.");
+        }
         LocalDate date = returnDate != null ? returnDate : LocalDate.now();
         if (date.isBefore(order.getSaleDate()) || date.isAfter(LocalDate.now())
                 || (customerId != null && date.isAfter(order.getSaleDate().plusDays(7)))) {

@@ -22,7 +22,7 @@ public class ReportQueryService {
     public Map<String, Object> getDashboardSummary(boolean includeProfit) {
         Map<String, Object> summary = new LinkedHashMap<>();
         Map<String, Object> salesRow = jdbcTemplate.queryForMap(
-                "SELECT COALESCE(SUM(total_bayar), 0) AS revenue, COUNT(*) AS receiptCount FROM trx_penjualan");
+                "SELECT COALESCE(SUM(total_bayar), 0) AS revenue, COUNT(*) AS receiptCount FROM trx_penjualan WHERE status_bayar = 'PAID'");
         Integer lowStockCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM master_produk WHERE stok < 5", Integer.class);
         Integer openReturnsCount = jdbcTemplate.queryForObject(

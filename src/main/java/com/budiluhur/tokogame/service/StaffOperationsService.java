@@ -17,6 +17,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -30,19 +33,21 @@ public class StaffOperationsService {
     private final CatalogService catalogService;
     private final SalesService salesService;
     private final PasswordEncoder passwordEncoder;
+    private final AttendanceService attendance;
 
     public StaffOperationsService(
             EmployeeRepository employeeRepository,
             PayrollRepository payrollRepository,
             OperationalExpenseRepository expenseRepository,
             CatalogService catalogService,
-            SalesService salesService, PasswordEncoder passwordEncoder) {
+            SalesService salesService, PasswordEncoder passwordEncoder, AttendanceService attendance) {
         this.employeeRepository = employeeRepository;
         this.payrollRepository = payrollRepository;
         this.expenseRepository = expenseRepository;
         this.catalogService = catalogService;
         this.salesService = salesService;
         this.passwordEncoder = passwordEncoder;
+        this.attendance = attendance;
     }
 
     public List<Employee> getEmployees(String keyword) {
@@ -110,33 +115,65 @@ public class StaffOperationsService {
 
     @Transactional
     public PayrollRecord createPayroll(PayrollRequest request) {
-        employeeRepository.findById(request.getEmployeeId())
-                .orElseThrow(() -> new ResourceNotFoundException("Karyawan '" + request.getEmployeeId() + "' tidak ditemukan."));
+        String employeeId = request.getEmployeeId().trim();
+        attendance.lockEmployee(employeeId);
 
         int allowance = request.getAllowance() == null ? 0 : request.getAllowance();
         int deduction = request.getDeduction() == null ? 0 : request.getDeduction();
-        long totalSalary = Math.max(0L, (long) request.getBaseSalary() + allowance - deduction);
-        if (totalSalary > Integer.MAX_VALUE) {
+        YearMonth month = parsePayrollMonth(request.getAttendanceMonth());
+        String period = month == null ? request.getSalaryPeriod().trim() : month.toString();
+        long totalAllowance = allowance;
+        PayrollRecord pr = new PayrollRecord();
+        if (month != null) {
+            var recap = attendance.summarize(employeeId, month);
+            if (recap.pendingDays() > 0) {
+                throw new BusinessValidationException("Tinjau absensi terbuka atau lembur yang menunggu sebelum membuat draf.");
+            }
+            String legacyPeriod = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.forLanguageTag("id-ID")));
+            if (payrollRepository.existsByEmployeeIdAndSalaryPeriodIn(employeeId, List.of(period, legacyPeriod))) {
+                throw new BusinessValidationException("Gaji karyawan untuk bulan ini sudah tercatat.");
+            }
+            pr.setAttendanceMonth(period);
+            pr.setFixedAllowance(allowance);
+            pr.setAttendanceAllowance(recap.attendanceAmount());
+            pr.setOvertimeAllowance(recap.overtimeAmount());
+            totalAllowance += (long) recap.attendanceAmount() + recap.overtimeAmount();
+        }
+        long totalSalary = Math.max(0L, request.getBaseSalary() + totalAllowance - deduction);
+        if (totalSalary > Integer.MAX_VALUE || totalAllowance > Integer.MAX_VALUE) {
             throw new BusinessValidationException("Nominal gaji melebihi batas penyimpanan.");
         }
 
-        PayrollRecord pr = new PayrollRecord();
         pr.setId(salesService.nextMonthlyCode(payrollRepository.findAll().stream().map(PayrollRecord::getId).toList(), "GAJ-"));
         pr.setPaymentDate(request.getPaymentDate() != null ? request.getPaymentDate() : LocalDate.now());
-        pr.setSalaryPeriod(request.getSalaryPeriod().trim());
-        pr.setEmployeeId(request.getEmployeeId().trim());
+        pr.setSalaryPeriod(period);
+        pr.setEmployeeId(employeeId);
         pr.setBaseSalary(request.getBaseSalary());
-        pr.setAllowance(allowance);
+        pr.setAllowance((int) totalAllowance);
         pr.setDeduction(deduction);
         pr.setTotalSalary((int) totalSalary);
         pr.setPaymentMethod(request.getPaymentMethod().trim());
-        String status = request.getPaymentStatus() == null ? "Lunas" : request.getPaymentStatus().trim();
+        String status = month != null ? "Diproses"
+                : (request.getPaymentStatus() == null ? "Lunas" : request.getPaymentStatus().trim());
         if (!Set.of("Lunas", "Diproses").contains(status)) {
             throw new BusinessValidationException("Status pembayaran gaji tidak valid.");
         }
         pr.setPaymentStatus(status);
         pr.setNotes(request.getNotes());
         return payrollRepository.save(pr);
+    }
+
+    private YearMonth parsePayrollMonth(String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            YearMonth month = YearMonth.parse(value);
+            if (month.isAfter(YearMonth.now(AttendanceService.STORE_ZONE))) {
+                throw new BusinessValidationException("Periode absensi belum dimulai.");
+            }
+            return month;
+        } catch (DateTimeParseException ex) {
+            throw new BusinessValidationException("Gunakan format bulan YYYY-MM.");
+        }
     }
 
     @Transactional

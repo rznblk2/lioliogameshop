@@ -66,9 +66,15 @@ public class SalesService {
     // Validasi stok fisik dengan pessimistic lock agar transaksi tidak pernah melebihi stok (tanpa pre-order).
     @Transactional
     public SalesOrder createSalesOrder(SalesOrderRequest request) {
+        return createSalesOrder(request, null);
+    }
+
+    @Transactional
+    public SalesOrder createSalesOrder(SalesOrderRequest request, String cashierId) {
         String channel = request.getChannel();
         boolean online = "ONLINE".equals(channel);
-        if (!Set.of("Tunai", "Debit", "QRIS", "Transfer").contains(request.getPaymentMethod().trim())) {
+        String paymentMethod = request.getPaymentMethod() == null ? "" : request.getPaymentMethod().trim();
+        if (!online && !Set.of("Tunai", "Debit", "QRIS", "Transfer").contains(paymentMethod)) {
             throw new BusinessValidationException("Metode pembayaran tidak valid.");
         }
         String prefix = online ? "INV-" : "NTA-";
@@ -86,8 +92,10 @@ public class SalesService {
         order.setReceiptNumber(receiptNumber);
         order.setSaleDate(request.getSaleDate() != null ? request.getSaleDate() : LocalDate.now());
         order.setCustomerId(customerId);
-        order.setPaymentMethod(request.getPaymentMethod().trim());
+        order.setPaymentMethod(online ? "Midtrans" : paymentMethod);
+        order.setPaymentStatus(online ? SalesOrder.PaymentStatus.PENDING : SalesOrder.PaymentStatus.PAID);
         order.setChannel(channel);
+        order.setCashierId(cashierId);
         if (online) {
             order.setRecipientName(requiredRecipientField(request.getCustomerName(), "Nama penerima"));
             order.setRecipientPhone(requiredRecipientField(request.getCustomerPhone(), "Nomor HP penerima"));
@@ -100,6 +108,7 @@ public class SalesService {
                 .sorted(Comparator.comparing(i -> i.getProductId().trim(), String.CASE_INSENSITIVE_ORDER)).toList()) {
             Product product = productRepository.findByIdForUpdate(itemInput.getProductId().trim())
                     .orElseThrow(() -> new ResourceNotFoundException("Produk '" + itemInput.getProductId() + "' tidak ditemukan."));
+            String color = resolveColor(product, itemInput.getColor(), online);
 
             if (itemInput.getQuantity() > product.getStock()) {
                 throw new BusinessValidationException(
@@ -118,6 +127,7 @@ public class SalesService {
             SalesOrderDetail detail = new SalesOrderDetail();
             detail.setSalesOrder(order);
             detail.setProductId(product.getId());
+            detail.setColor(color);
             detail.setQuantity(itemInput.getQuantity());
             detail.setSellingPrice(unitPrice);
             detail.setUnitCost(product.getPurchasePrice());
@@ -127,6 +137,17 @@ public class SalesService {
 
         order.setTotalPaid(checkedAmount(totalPaid));
         return salesOrderRepository.save(order);
+    }
+
+    private String resolveColor(Product product, String requested, boolean online) {
+        if (requested == null || requested.isBlank()) {
+            if (online && !product.getColors().isEmpty()) {
+                throw new BusinessValidationException("Pilih warna untuk " + product.getName() + ".");
+            }
+            return null;
+        }
+        return product.getColors().stream().filter(color -> color.equalsIgnoreCase(requested.trim())).findFirst()
+                .orElseThrow(() -> new BusinessValidationException("Warna yang dipilih tidak tersedia untuk " + product.getName() + "."));
     }
 
     @Transactional

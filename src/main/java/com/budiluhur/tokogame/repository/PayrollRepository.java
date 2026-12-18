@@ -9,4 +9,6 @@ import java.util.List;
 @Repository
 public interface PayrollRepository extends JpaRepository<PayrollRecord, String> {
     List<PayrollRecord> findAllByOrderByPaymentDateDescIdDesc();
+    List<PayrollRecord> findByEmployeeIdOrderByPaymentDateDescIdDesc(String employeeId);
+    boolean existsByEmployeeIdAndSalaryPeriodIn(String employeeId, List<String> periods);
 }

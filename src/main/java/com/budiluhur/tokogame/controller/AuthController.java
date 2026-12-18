@@ -54,7 +54,7 @@ public class AuthController {
                 .orElse(null);
         if (emp == null || !matches(request.getPassword(), emp.getPassword())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("error", "Username/ID staf atau kata sandi tidak sesuai."));
+                    .body(Map.of("error", "Username/ID staf atau kata sandi salah."));
         }
         if (!isEncoded(emp.getPassword())) {
             emp.setPassword(passwordEncoder.encode(request.getPassword()));
@@ -71,7 +71,7 @@ public class AuthController {
         Customer c = customerRepository.findByEmailIgnoreCase(request.getUsername().trim()).orElse(null);
         if (c == null || !matches(request.getPassword(), c.getPassword())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("error", "Email atau kata sandi pembeli tidak sesuai."));
+                    .body(Map.of("error", "Email atau kata sandi salah."));
         }
         if (!isEncoded(c.getPassword())) {
             c.setPassword(passwordEncoder.encode(request.getPassword()));
