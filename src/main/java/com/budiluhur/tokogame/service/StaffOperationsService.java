@@ -27,6 +27,9 @@ import java.util.Set;
 @Service
 public class StaffOperationsService {
 
+    private static final DateTimeFormatter LEGACY_PAYROLL_PERIOD = new java.time.format.DateTimeFormatterBuilder()
+            .parseCaseInsensitive().appendPattern("MMMM uuuu").toFormatter(Locale.forLanguageTag("id-ID"));
+
     private final EmployeeRepository employeeRepository;
     private final PayrollRepository payrollRepository;
     private final OperationalExpenseRepository expenseRepository;
@@ -122,16 +125,18 @@ public class StaffOperationsService {
         int deduction = request.getDeduction() == null ? 0 : request.getDeduction();
         YearMonth month = parsePayrollMonth(request.getAttendanceMonth());
         String period = month == null ? request.getSalaryPeriod().trim() : month.toString();
+        YearMonth periodMonth = month == null ? recognizePayrollPeriod(period) : month;
+        List<String> matchingPeriods = periodMonth == null ? List.of(period)
+                : List.of(periodMonth.toString(), periodMonth.format(LEGACY_PAYROLL_PERIOD));
+        if (payrollRepository.existsByEmployeeIdAndSalaryPeriodIn(employeeId, matchingPeriods)) {
+            throw new BusinessValidationException("Gaji karyawan untuk periode ini sudah tercatat.");
+        }
         long totalAllowance = allowance;
         PayrollRecord pr = new PayrollRecord();
         if (month != null) {
             var recap = attendance.summarize(employeeId, month);
             if (recap.pendingDays() > 0) {
                 throw new BusinessValidationException("Tinjau absensi terbuka atau lembur yang menunggu sebelum membuat draf.");
-            }
-            String legacyPeriod = month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.forLanguageTag("id-ID")));
-            if (payrollRepository.existsByEmployeeIdAndSalaryPeriodIn(employeeId, List.of(period, legacyPeriod))) {
-                throw new BusinessValidationException("Gaji karyawan untuk bulan ini sudah tercatat.");
             }
             pr.setAttendanceMonth(period);
             pr.setFixedAllowance(allowance);
@@ -176,12 +181,31 @@ public class StaffOperationsService {
         }
     }
 
+    private YearMonth recognizePayrollPeriod(String period) {
+        var formatter = period.matches("[0-9]{4}-[0-9]{2}") ? DateTimeFormatter.ofPattern("uuuu-MM")
+                : LEGACY_PAYROLL_PERIOD;
+        try {
+            return YearMonth.parse(period, formatter);
+        } catch (DateTimeParseException ex) {
+            return null;
+        }
+    }
+
     @Transactional
     public PayrollRecord markPayrollPaid(String id) {
-        PayrollRecord payroll = payrollRepository.findById(id)
+        PayrollRecord payroll = payrollRepository.findForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Data gaji '" + id + "' tidak ditemukan."));
         if (!"Lunas".equals(payroll.getPaymentStatus())) {
-            payroll.setPaymentDate(LocalDate.now());
+            if (payroll.getAttendanceMonth() != null) {
+                attendance.lockEmployee(payroll.getEmployeeId());
+                var recap = attendance.summarize(payroll.getEmployeeId(), YearMonth.parse(payroll.getAttendanceMonth()));
+                if (recap.pendingDays() > 0
+                        || !java.util.Objects.equals(payroll.getAttendanceAllowance(), recap.attendanceAmount())
+                        || !java.util.Objects.equals(payroll.getOvertimeAllowance(), recap.overtimeAmount())) {
+                    throw new BusinessValidationException("Rekap absensi berubah. Tinjau absensi dan buat ulang draf gaji sebelum menandai lunas.");
+                }
+            }
+            payroll.setPaymentDate(LocalDate.now(AttendanceService.STORE_ZONE));
             payroll.setPaymentStatus("Lunas");
         }
         return payroll;

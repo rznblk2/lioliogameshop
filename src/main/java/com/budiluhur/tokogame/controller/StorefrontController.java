@@ -27,7 +27,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -114,7 +113,7 @@ public class StorefrontController {
             @RequestParam(defaultValue = "Tukar Unit Baru") String resolutionType,
             @RequestParam("mediaFile") MultipartFile mediaFile) {
         ReturnClaim created = returnClaimService.submitReturn(
-                receiptNumber, productId, quantity, reason, resolutionType, "Diproses", LocalDate.now(), mediaFile, customerId
+                receiptNumber, productId, quantity, reason, resolutionType, "Diproses", null, mediaFile, customerId
         );
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
