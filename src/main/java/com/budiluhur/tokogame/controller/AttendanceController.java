@@ -43,6 +43,7 @@ public class AttendanceController {
         return attendance.history(principal.getEmployeeId(), month);
     }
 
+    @PreAuthorize("hasRole('KARYAWAN')")
     @GetMapping("/payrolls/mine")
     public List<PayrollRecord> myPayrolls(@AuthenticationPrincipal StaffPrincipal principal) {
         return payrolls.findByEmployeeIdOrderByPaymentDateDescIdDesc(principal.getEmployeeId());
@@ -63,8 +64,15 @@ public class AttendanceController {
     @PreAuthorize("hasRole('ADMIN')")
     @PutMapping("/attendance/day")
     public AttendanceService.Day correct(@RequestParam String employeeId, @RequestParam LocalDate date,
-            @RequestBody AttendanceService.Correction correction) {
-        return attendance.correct(employeeId, date, correction);
+            @RequestBody AttendanceService.Correction correction,
+            @AuthenticationPrincipal StaffPrincipal principal) {
+        return attendance.correct(employeeId, date, correction, principal.getEmployeeId());
+    }
+
+    @PreAuthorize("hasRole('ADMIN')")
+    @GetMapping("/attendance/changes")
+    public List<AttendanceService.Change> changes(@RequestParam String employeeId, @RequestParam LocalDate date) {
+        return attendance.changes(employeeId, date);
     }
 
     @PreAuthorize("hasRole('ADMIN')")

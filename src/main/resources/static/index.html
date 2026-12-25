@@ -70,13 +70,22 @@
     </div>
 </header>
 
-<div id="loading-banner" class="loading-indicator" role="status" hidden>
-    <span class="sr-only">Memuat data</span>
-</div>
 
 <main id="konten-utama">
     <div class="container">
         <div id="alert-banner" class="alert" role="status" aria-live="polite" hidden></div>
+        <div id="loading-banner" class="loading-indicator" role="status" hidden>
+            <div class="loading-message">
+                <svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" fill="none">
+                    <rect x="2" y="6" width="20" height="12" rx="5" stroke="currentColor" stroke-width="2"/>
+                    <path d="M8 10V14M6 12H10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                    <circle cx="15.5" cy="10.5" r="1.2" fill="currentColor"/>
+                    <circle cx="17.5" cy="13.5" r="1.2" fill="currentColor"/>
+                </svg>
+                <span>Memuat data</span>
+                <span class="loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            </div>
+        </div>
         <div id="app-view"></div>
     </div>
 </main>
@@ -92,6 +101,26 @@
         </div>
         <div id="app-dialog-body"></div>
     </div>
+</dialog>
+
+<dialog id="staff-exit" class="modal-dialog" aria-labelledby="staff-exit-title">
+    <form method="dialog" class="modal-inner form-stack">
+        <h2 id="staff-exit-title">Sudah selesai bekerja?</h2>
+        <p class="page-lead">Keluar sementara tidak mencatat jam pulang. Gunakan pilihan ini jika akan berganti akun atau melanjutkan kerja nanti.</p>
+        <button class="btn btn-primary" value="checkout">Absen Pulang &amp; Keluar</button>
+        <button class="btn btn-outline" value="temporary">Keluar Sementara</button>
+        <button class="btn btn-outline" value="cancel" autofocus>Batal</button>
+    </form>
+</dialog>
+
+<dialog id="confirm-action" class="modal-dialog" aria-labelledby="confirm-question">
+    <form method="dialog" class="modal-inner form-stack">
+        <h2 id="confirm-question"></h2>
+        <div class="row-actions">
+            <button type="submit" class="btn btn-outline" value="cancel" autofocus>Batal</button>
+            <button type="submit" class="btn btn-primary" value="accept">Lanjutkan</button>
+        </div>
+    </form>
 </dialog>
 
 <footer class="site-footer">

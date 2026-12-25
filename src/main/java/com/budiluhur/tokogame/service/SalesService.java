@@ -10,6 +10,7 @@ import com.budiluhur.tokogame.model.PurchaseOrderDetail;
 import com.budiluhur.tokogame.model.SalesOrder;
 import com.budiluhur.tokogame.model.SalesOrderDetail;
 import com.budiluhur.tokogame.repository.CustomerRepository;
+import com.budiluhur.tokogame.repository.SupplierRepository;
 import com.budiluhur.tokogame.repository.ProductRepository;
 import com.budiluhur.tokogame.repository.PurchaseOrderRepository;
 import com.budiluhur.tokogame.repository.SalesOrderRepository;
@@ -31,6 +32,7 @@ public class SalesService {
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final ProductRepository productRepository;
     private final CustomerRepository customerRepository;
+    private final SupplierRepository supplierRepository;
     private final CatalogService catalogService;
 
     public SalesService(
@@ -38,7 +40,9 @@ public class SalesService {
             PurchaseOrderRepository purchaseOrderRepository,
             ProductRepository productRepository,
             CustomerRepository customerRepository,
+            SupplierRepository supplierRepository,
             CatalogService catalogService) {
+        this.supplierRepository = supplierRepository;
         this.salesOrderRepository = salesOrderRepository;
         this.purchaseOrderRepository = purchaseOrderRepository;
         this.productRepository = productRepository;
@@ -152,6 +156,9 @@ public class SalesService {
 
     @Transactional
     public PurchaseOrder createPurchaseOrder(PurchaseOrderRequest request) {
+        String supplierId = supplierRepository.findById(request.getSupplierId().trim())
+                .orElseThrow(() -> new BusinessValidationException("Supplier tidak ditemukan. Pilih ulang supplier."))
+                .getId();
         String invoiceNumber = nextMonthlyCode(
                 purchaseOrderRepository.findAll().stream().map(PurchaseOrder::getInvoiceNumber).toList(),
                 "FKT-"
@@ -160,7 +167,7 @@ public class SalesService {
         PurchaseOrder po = new PurchaseOrder();
         po.setInvoiceNumber(invoiceNumber);
         po.setPurchaseDate(request.getPurchaseDate() != null ? request.getPurchaseDate() : LocalDate.now());
-        po.setSupplierId(request.getSupplierId().trim());
+        po.setSupplierId(supplierId);
 
         long total = 0;
         for (PurchaseOrderRequest.PurchaseItemInput itemInput : request.getItems().stream()

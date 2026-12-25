@@ -5,6 +5,8 @@ Diagram ini mengikuti [skema instalasi](tokogame.sql) dan [migrasi database](mig
 ```mermaid
 erDiagram
     MASTER_KARYAWAN ||--o{ TRX_ABSENSI : mencatat
+    TRX_ABSENSI ||..o{ RIWAYAT_KOREKSI_ABSENSI : memiliki
+    MASTER_KARYAWAN ||..o{ RIWAYAT_KOREKSI_ABSENSI : mengoreksi
     MASTER_KARYAWAN ||--o{ TRX_GAJI : menerima
     MASTER_KARYAWAN o|--o{ TRX_PENJUALAN : melayani_POS
     MASTER_KARYAWAN o|--o{ TRX_OPERASIONAL : mencatat
@@ -29,9 +31,22 @@ erDiagram
         varchar id_karyawan PK,FK
         date tanggal PK
         time mulai_shift
+        time selesai_shift
+        varchar jenis_absen
         datetime jam_masuk
         datetime jam_pulang
         varchar status_lembur
+        int nominal_lembur
+    }
+    RIWAYAT_KOREKSI_ABSENSI {
+        bigint id PK
+        varchar id_karyawan
+        date tanggal
+        varchar id_admin
+        datetime waktu
+        varchar alasan
+        text sebelum
+        text sesudah
     }
     TRX_GAJI {
         varchar id_gaji PK
@@ -118,4 +133,4 @@ erDiagram
 - `trx_gaji` menyimpan hasil perhitungan saat draf dibuat. Satu karyawan dapat memiliki satu draf berbasis absensi per bulan. Rekap dihitung dari karyawan dan bulan, tanpa kunci asing ke satu baris absensi.
 - `trx_penjualan.id_kasir` berasal dari sesi staf untuk nota POS baru. Kolom ini dapat kosong pada pesanan online dan nota lama.
 - Pesanan Snap menyimpan ID Midtrans, batas waktu, dan status pembayaran. Kunci checkout unik per pelanggan menghindari pesanan ganda saat permintaan dikirim ulang.
-- Produk menyimpan nama kategori. Garis putus-putus pada diagram menunjukkan hubungan berdasarkan nama tanpa kunci asing.
+- Produk menyimpan nama kategori. Garis putus-putus menunjukkan hubungan tanpa kunci asing, termasuk riwayat koreksi berdasarkan ID karyawan dan tanggal.

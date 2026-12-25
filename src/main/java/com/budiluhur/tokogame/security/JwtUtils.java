@@ -10,6 +10,8 @@ import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.util.Date;
+import java.time.LocalDate;
+import com.budiluhur.tokogame.service.AttendanceService;
 
 @Component
 public class JwtUtils {
@@ -27,12 +29,18 @@ public class JwtUtils {
     }
 
     public String generateToken(String username, String role, String employeeId) {
+        long expiration = System.currentTimeMillis() + jwtExpirationMs;
+        if ("Karyawan".equalsIgnoreCase(role)) {
+            long midnight = LocalDate.now(AttendanceService.STORE_ZONE).plusDays(1)
+                    .atStartOfDay(AttendanceService.STORE_ZONE).toInstant().toEpochMilli();
+            expiration = Math.min(expiration, midnight);
+        }
         return Jwts.builder()
                 .setSubject(username)
                 .claim("role", role)
                 .claim("employeeId", employeeId)
                 .setIssuedAt(new Date())
-                .setExpiration(new Date(System.currentTimeMillis() + jwtExpirationMs))
+                .setExpiration(new Date(expiration))
                 .signWith(signingKey, SignatureAlgorithm.HS256)
                 .compact();
     }

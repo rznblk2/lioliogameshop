@@ -76,8 +76,9 @@ public class ReturnClaimService {
         if (order.getPaymentStatus() != SalesOrder.PaymentStatus.PAID) {
             throw new BusinessValidationException("Retur tersedia untuk pesanan yang sudah dibayar.");
         }
-        LocalDate date = returnDate != null ? returnDate : LocalDate.now();
-        if (date.isBefore(order.getSaleDate()) || date.isAfter(LocalDate.now())
+        LocalDate today = LocalDate.now(AttendanceService.STORE_ZONE);
+        LocalDate date = returnDate != null ? returnDate : today;
+        if (date.isBefore(order.getSaleDate()) || date.isAfter(today)
                 || (customerId != null && date.isAfter(order.getSaleDate().plusDays(7)))) {
             throw new BusinessValidationException("Tanggal retur di luar periode pengajuan.");
         }
@@ -137,6 +138,9 @@ public class ReturnClaimService {
                 .orElseThrow(() -> new ResourceNotFoundException("Data retur '" + id + "' tidak ditemukan."));
         SalesOrder order = salesOrderRepository.findForUpdate(claim.getReceiptNumber()).orElseThrow();
         if (!"Ditolak".equals(status)) {
+            if (order.getPaymentStatus() != SalesOrder.PaymentStatus.PAID) {
+                throw new BusinessValidationException("Retur hanya dapat diproses untuk pesanan yang masih berstatus lunas.");
+            }
             int bought = order.getItems().stream()
                     .filter(item -> item.getProductId().equalsIgnoreCase(claim.getProductId()))
                     .mapToInt(SalesOrderDetail::getQuantity).sum();
