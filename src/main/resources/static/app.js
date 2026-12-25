@@ -462,25 +462,20 @@
 
     if (isStaffMode()) {
       subLabel.textContent = "OPERASIONAL & KASIR";
-      var staffLinks = "";
-      if (state.route === "kasir" || state.route === "kasir-stok") {
-        staffLinks += '<button type="button" class="nav-item" data-nav="staf-dashboard">Dashboard</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "kasir" ? "active-solid" : "") + '" data-nav="kasir">Kasir (POS)</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "kasir-stok" ? "active-solid" : "") + '" data-nav="kasir-stok">Stok Produk</button>';
-      } else if (state.staffSession) {
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-dashboard" ? "active-solid" : "") + '" data-nav="staf-dashboard">Dashboard</button>';
-        staffLinks += '<button type="button" class="nav-item" data-nav="kasir">Kasir</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-absensi" ? "active-solid" : "") + '" data-nav="staf-absensi">Absensi Saya</button>';
-        if (!isAdmin()) staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-slip-gaji" ? "active-solid" : "") + '" data-nav="staf-slip-gaji">Slip Gaji Saya</button>';
-        if (isAdmin()) staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-rekap-absensi" ? "active-solid" : "") + '" data-nav="staf-rekap-absensi">Rekap Absensi</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-transaksi" ? "active-solid" : "") + '" data-nav="staf-transaksi">Stok &amp; Retur</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-operasional" ? "active-solid" : "") + '" data-nav="staf-operasional">' + (isAdmin() ? "Gaji &amp; Operasional" : "Biaya Operasional") + '</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-laporan" ? "active-solid" : "") + '" data-nav="staf-laporan">Laporan</button>';
-        if (isAdmin()) staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-master" ? "active-solid" : "") + '" data-nav="staf-master">Data Master</button>';
-      } else {
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "kasir" ? "active-solid" : "") + '" data-nav="kasir">Kasir (POS)</button>';
-      }
-      linksEl.innerHTML = staffLinks;
+      var staffLinks = state.staffSession ? [
+        ["staf-dashboard", "Dashboard"],
+        ["kasir", "Kasir"],
+        ["kasir-stok", "Stok Produk"],
+        ["staf-absensi", "Absensi Saya"],
+        isAdmin() ? ["staf-rekap-absensi", "Rekap Absensi"] : ["staf-slip-gaji", "Slip Gaji Saya"],
+        ["staf-transaksi", "Stok & Retur"],
+        ["staf-operasional", isAdmin() ? "Gaji & Operasional" : "Biaya Operasional"],
+        ["staf-laporan", "Laporan"],
+        ...(isAdmin() ? [["staf-master", "Data Master"]] : [])
+      ] : [];
+      linksEl.innerHTML = staffLinks.map(function ([route, label]) {
+        return '<button type="button" class="nav-item' + (state.route === route ? " active" : "") + '" data-nav="' + route + '">' + esc(label) + '</button>';
+      }).join("");
 
       var staffActions = "";
       if (state.staffSession) {
@@ -502,6 +497,7 @@
         : '<button type="button" class="btn btn-primary btn-sm" data-nav="masuk">Masuk / Daftar</button>';
       actionsEl.innerHTML = buyerBtn;
     }
+    linksEl.querySelector(".nav-item.active")?.setAttribute("aria-current", "page");
     var logoutBtn = document.getElementById("btn-staff-logout");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", async function () {
@@ -707,7 +703,6 @@
           var length = Math.max(0, Math.min(line.text.length, Math.floor(elapsed / line.speed)));
           if (line.element.textContent.length !== length) line.element.textContent = line.text.slice(0, length);
           if (length < line.text.length) pending = true;
-          elapsed -= line.speed * line.text.length + 110;
         }
         if (pending) frame = requestAnimationFrame(tick);
       }
@@ -897,6 +892,19 @@
   function paymentLabel(status) {
     return { PENDING: "Menunggu pembayaran", FAILED: "Pembayaran berakhir", REFUNDED: "Dana dikembalikan",
       REVIEW: "Pembayaran perlu ditinjau", PAID: "Lunas" }[status] || "Lunas";
+  }
+
+  function orderStatusClass(order) {
+    if (order.paymentStatus === "FAILED") return "chip-rose";
+    if (order.paymentStatus === "REFUNDED") return "chip-sky";
+    if (order.paymentStatus && order.paymentStatus !== "PAID") return "chip-amber";
+    if (order.shippingStatus === "Selesai") return "chip-mint";
+    if (order.shippingStatus === "Dikirim") return "chip-indigo";
+    return "chip-amber";
+  }
+
+  function payrollStatusClass(status) {
+    return status === "Lunas" ? "chip-mint" : "chip-amber";
   }
 
   function paymentPath(receipt) {
@@ -1197,7 +1205,7 @@
       var returnAction = !paid ? "" : new Date(todayIso() + "T00:00:00") <= warrantyUntil
         ? '<button type="button" class="btn btn-amber-soft btn-sm" data-open-retur="' + esc(o.receiptNumber) + '">Ajukan Retur</button>'
         : '<span class="page-lead">Garansi berakhir</span>';
-      var shipCls = shipStatus === "Selesai" ? "chip-mint" : (shipStatus === "Dikirim" ? "chip-indigo" : "chip-amber");
+      var shipCls = orderStatusClass(o);
       var resiBadge = o.trackingNumber ? '<span class="mono chip chip-sky">Resi: ' + esc(o.trackingNumber) + "</span>" : "";
       return '<article class="card"><div class="row-actions" style="justify-content:space-between; width:100%; margin-bottom:12px;"><div class="row-actions"><span class="mono" style="font-weight:800; color:var(--logo-indigo);">' + esc(o.receiptNumber) + '</span><span style="color:var(--text-muted);">' + esc(o.saleDate) + '</span><span class="chip chip-indigo">' + esc(o.paymentMethod) + '</span>' + resiBadge + '</div><span class="chip ' + shipCls + '">' + esc(shipStatus) + '</span></div>'
         + itemLines
@@ -1537,7 +1545,7 @@
       + '<h2>Informasi Pengiriman Tersimpan</h2>'
       + '<form class="form-stack" id="form-profil" style="margin-top:12px;">'
       + '<div class="form-grid-2"><div class="field-group"><label for="pf-nama">Nama Lengkap</label><input type="text" id="pf-nama" required value="' + esc(u.name) + '"></div>'
-      + '<div class="field-group"><label for="pf-hp">No. WhatsApp / HP</label><input type="text" id="pf-hp" required value="' + esc(u.phone) + '"></div></div>'
+      + '<div class="field-group"><label for="pf-hp">No. WhatsApp / HP</label><input type="tel" id="pf-hp" autocomplete="tel" required value="' + esc(u.phone) + '"></div></div>'
       + '<div class="field-group"><label for="pf-email">Email</label><input type="email" id="pf-email" required value="' + esc(u.email || "") + '"></div>'
       + '<div class="field-group"><label for="pf-alamat">Alamat</label><textarea id="pf-alamat" required>' + esc(u.address || "") + "</textarea></div>"
       + '<div class="row-actions" style="justify-content:flex-end;"><button type="button" class="btn btn-outline" data-nav="pesanan">Lihat Pesanan Saya</button><button type="submit" class="btn btn-primary">Simpan Perubahan Profil</button></div>'
@@ -1598,7 +1606,7 @@
     }).join("");
 
     var cartHtml = state.posCart.length === 0
-      ? '<div class="empty-state" style="padding:20px; margin-bottom:16px;"><h3>Belum ada item di nota aktif</h3><p style="margin:0;">Klik tombol <strong>+ Nota</strong> pada kartu produk di sebelah kiri.</p></div>'
+      ? '<div class="empty-state" style="padding:20px; margin-bottom:16px;"><h3>Belum ada item di nota aktif</h3><p style="margin:0;">Gunakan tombol <strong>+ Nota</strong> pada kartu produk.</p></div>'
       : '<div style="margin-bottom:16px;">' + state.posCart.map(function (it) {
         return '<div class="cart-row"><div style="flex:1; min-width:140px;"><div style="font-weight:700; font-size:0.92rem;">' + esc(it.name) + '</div><div style="font-size:0.8rem; color:var(--text-muted);">' + rp(it.sellingPrice) + " / unit</div></div>"
           + '<div class="qty-control"><button type="button" class="qty-btn" data-pos-delta="-1" data-pos-id="' + esc(it.productId) + '">-</button><span style="min-width:24px; text-align:center; font-weight:800;">' + it.quantity + '</span><button type="button" class="qty-btn" data-pos-delta="1" data-pos-id="' + esc(it.productId) + '">+</button></div>'
@@ -1620,18 +1628,18 @@
       + '<button type="button" class="tab-link ' + (pf.category === "Aksesori" ? "active" : "") + '" data-pos-cat="Aksesori">Aksesori</button>'
       + "</div>"
       + (products.length === 0 ? '<div class="empty-state"><h3>Produk tidak ditemukan</h3><p>Ubah kata kunci pencarian Anda.</p></div>' : '<div class="pos-grid">' + posCards + "</div>")
-      + '</section><section class="card card-elevated">'
-      + '<div class="row-actions" style="justify-content:space-between; width:100%; margin-bottom:10px;"><span class="chip chip-indigo">NOTA KASIR AKTIF</span>' + (state.posCart.length ? '<button type="button" class="btn btn-outline btn-sm" id="btn-pos-clear">Kosongkan</button>' : "") + "</div>"
+      + '</section><section class="card checkout-panel">'
+      + '<div class="page-head"><h2>Nota Kasir</h2>' + (state.posCart.length ? '<button type="button" class="btn btn-outline btn-sm" id="btn-pos-clear">Kosongkan</button>' : "") + "</div>"
       + cartHtml
       + '<form class="form-stack" id="form-pos-checkout">'
       + '<div class="form-grid-2"><div class="field-group"><label for="pos-tgl">Tanggal Jual</label><input type="date" id="pos-tgl" value="' + todayIso() + '" required></div>'
       + '<div class="field-group"><label for="pos-plg">Pelanggan</label><select id="pos-plg">' + custOpts + "</select></div></div>"
-      + '<fieldset style="border:none; padding:0; margin:0;"><legend style="font-size:0.85rem; font-weight:700; margin-bottom:8px;">Metode Pembayaran</legend><div class="radio-pills" style="grid-template-columns:repeat(3, minmax(0, 1fr));">'
+      + '<fieldset><legend>Metode Pembayaran</legend><div class="radio-pills">'
       + '<div class="radio-pill"><input type="radio" id="pq" name="posMetode" value="QRIS" checked><label for="pq">QRIS</label></div>'
       + '<div class="radio-pill"><input type="radio" id="pt" name="posMetode" value="Tunai"><label for="pt">Tunai</label></div>'
       + '<div class="radio-pill"><input type="radio" id="pd" name="posMetode" value="Debit"><label for="pd">Debit</label></div>'
       + "</div></fieldset>"
-      + '<div class="row-actions" style="justify-content:space-between; padding-top:10px; border-top:1px solid var(--border);"><span style="color:var(--text-muted); font-weight:700;">Total Bayar</span><span class="product-price" style="font-size:1.6rem;">' + rp(totalPos) + "</span></div>"
+      + '<div class="checkout-total"><span>Total Pembayaran</span><strong>' + rp(totalPos) + "</strong></div>"
       + '<button type="submit" class="btn btn-primary btn-block" ' + (state.posCart.length === 0 ? "disabled" : "") + ">Proses &amp; Cetak Nota</button>"
       + "</form></section></div>";
 
@@ -1778,7 +1786,7 @@
       apiFetch("/api/staff/attendance/mine?month=" + encodeURIComponent(month))
     ]);
     root.innerHTML = '<div class="page-head"><h1>Absensi Saya</h1></div>' + renderAttendanceToday(results[0])
-      + '<div class="section-bar"><h2>Riwayat Absensi</h2><div class="field-group"><label for="my-att-month">Periode</label><input id="my-att-month" type="month" value="'
+      + '<div class="section-bar"><h2>Riwayat Absensi</h2><div class="field-group attendance-period"><label for="my-att-month">Periode</label><input id="my-att-month" type="month" value="'
       + esc(month) + '"></div></div>' + renderAttendanceTable(results[1]);
     bindAttendanceButtons(root);
     root.querySelector("#my-att-month").addEventListener("change", function (event) {
@@ -1797,7 +1805,7 @@
           ? '<div>Tunjangan tetap <strong>' + rp(r.fixedAllowance) + '</strong></div><div>Uang hadir <strong>' + rp(r.attendanceAllowance)
             + '</strong></div><div>Uang lembur <strong>' + rp(r.overtimeAllowance) + '</strong></div>'
           : '<div>Tunjangan <strong>' + rp(r.allowance) + '</strong></div>';
-        return '<section class="card"><div class="page-head"><h2>' + esc(r.salaryPeriod) + '</h2><span class="chip chip-indigo">' + esc(r.paymentStatus)
+        return '<section class="card"><div class="page-head"><h2>' + esc(r.salaryPeriod) + '</h2><span class="chip ' + payrollStatusClass(r.paymentStatus) + '">' + esc(r.paymentStatus)
           + '</span></div><div class="form-stack"><div>Gaji pokok <strong>' + rp(r.baseSalary) + '</strong></div>'
           + breakdown + '<div>Potongan <strong>' + rp(r.deduction) + '</strong></div>'
           + '<div class="checkout-total"><span>Total</span><strong>' + rp(r.totalSalary) + '</strong></div>'
@@ -1815,7 +1823,7 @@
   async function renderAttendanceAdmin(root) {
     var employees = await apiFetch("/api/staff/employees");
     if (!employees.length) {
-      root.innerHTML = '<h1>Rekap Absensi</h1><div class="empty-state">Belum ada karyawan.</div>';
+      root.innerHTML = '<div class="page-head"><h1>Rekap Absensi</h1></div><div class="empty-state">Belum ada karyawan.</div>';
       return;
     }
     var selected = state.attendanceAdmin || { employeeId: employees[0].id, date: jakartaDate() };
@@ -1926,7 +1934,7 @@
     }).join("") || '<p style="margin:0; color:var(--text-muted);">Tidak ada antrean retur aktif.</p>';
 
     root.innerHTML =
-      '<div class="page-head"><h1>Dashboard Operasional LioLio</h1><button type="button" class="btn btn-rose" id="btn-dash-beli">+ Input Stok Masuk</button></div>'
+      '<div class="page-head"><h1>Dashboard Operasional LioLio</h1><button type="button" class="btn btn-primary" id="btn-dash-beli">+ Input Stok Masuk</button></div>'
       + renderAttendanceToday(attendance, state.staffSession.name)
       + '<section class="kpi-grid">'
       + '<article class="kpi-card kpi-indigo"><div class="kpi-label">Omzet Penjualan</div><div class="kpi-value">' + rp(s.revenue) + '</div><div class="kpi-note">Total dari ' + s.receiptCount + " nota transaksi</div></article>"
@@ -1973,7 +1981,7 @@
         + sales.map(function (o) {
           var shippable = o.channel === "ONLINE" && (!o.paymentStatus || o.paymentStatus === "PAID");
           var st = shippable ? (o.shippingStatus || "Menunggu Dikirim") : o.channel === "ONLINE" ? paymentLabel(o.paymentStatus) : "";
-          var sc = st === "Selesai" ? "chip-mint" : (st === "Dikirim" ? "chip-indigo" : "chip-amber");
+          var sc = orderStatusClass(o);
           var resiTxt = o.trackingNumber ? '<div class="mono" style="font-size:0.8rem; margin-top:4px;">Resi: ' + esc(o.trackingNumber) + "</div>" : "";
           return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.receiptNumber) + "</td><td class='table-date'>" + esc(o.saleDate) + '</td><td class="mono">' + esc(o.customerId) + "</td><td>" + esc(o.channel) + "</td><td>" + esc(o.cashierId || "-") + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.totalPaid) + '</td><td>' + (st ? '<span class="chip ' + sc + '">' + esc(st) + '</span>' + resiTxt : '&ndash;') + '</td><td><div class="row-actions"><button type="button" class="btn btn-outline btn-sm" data-trx-nota="' + esc(o.receiptNumber) + '">Lihat Struk</button>' + (shippable ? '<button type="button" class="btn btn-primary btn-sm" data-ship-nota="' + esc(o.receiptNumber) + '">Pengiriman</button>' : "") + '</div></td></tr>';
         }).join("") + "</tbody></table></div></div>";
@@ -2224,7 +2232,7 @@
       var empOpts = employees.map(function (e) { return '<option value="' + esc(e.id) + '" data-gp="' + e.baseSalary + '">' + esc(e.id) + " - " + esc(e.name) + " (" + esc(e.role) + ")</option>"; }).join("");
       var gajRows = payrolls.map(function (g) {
         var en = empMap[g.employeeId] ? empMap[g.employeeId].name + " (" + empMap[g.employeeId].role + ")" : g.employeeId;
-        return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(g.id) + "</td><td class='table-date'>" + esc(g.paymentDate) + "</td><td><strong>" + esc(g.salaryPeriod) + "</strong></td><td>" + esc(en) + "</td><td>" + rp(g.baseSalary) + "</td><td>" + rp(g.allowance) + "</td><td>" + rp(g.deduction) + '</td><td style="font-weight:800;">' + rp(g.totalSalary) + '</td><td><span class="chip chip-mint">' + esc(g.paymentStatus) + '</span></td><td><div class="row-actions">' + (g.paymentStatus === "Diproses" ? '<button type="button" class="btn btn-outline btn-sm" data-pay-gaji="' + esc(g.id) + '">Tandai Lunas</button>' : "") + (g.attendanceMonth && g.paymentStatus === "Lunas" ? "" : '<button type="button" class="btn btn-danger-soft btn-sm" data-del-gaji="' + esc(g.id) + '">Hapus</button>') + '</div></td></tr>';
+        return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(g.id) + "</td><td class='table-date'>" + esc(g.paymentDate) + "</td><td><strong>" + esc(g.salaryPeriod) + "</strong></td><td>" + esc(en) + "</td><td>" + rp(g.baseSalary) + "</td><td>" + rp(g.allowance) + "</td><td>" + rp(g.deduction) + '</td><td style="font-weight:800;">' + rp(g.totalSalary) + '</td><td><span class="chip ' + payrollStatusClass(g.paymentStatus) + '">' + esc(g.paymentStatus) + '</span></td><td><div class="row-actions">' + (g.paymentStatus === "Diproses" ? '<button type="button" class="btn btn-outline btn-sm" data-pay-gaji="' + esc(g.id) + '">Tandai Lunas</button>' : "") + (g.attendanceMonth && g.paymentStatus === "Lunas" ? "" : '<button type="button" class="btn btn-danger-soft btn-sm" data-del-gaji="' + esc(g.id) + '">Hapus</button>') + '</div></td></tr>';
       }).join("");
       bodyHtml = '<section class="card" style="margin-bottom:24px;"><h2>Input Pembayaran Gaji Karyawan</h2>'
         + '<form class="form-stack" id="form-gaji" style="margin-top:12px;">'

@@ -102,14 +102,15 @@ public class OnlinePaymentService {
 
     private SalesOrder sync(SalesOrder order) {
         if (order.getProviderOrderId() == null) return order;
-        midtrans.requireConfiguration();
-        JsonNode remote = midtrans.status(order.getProviderOrderId());
-        boolean expired = Instant.now().isAfter(order.getPaymentDeadline().plusSeconds(EXPIRY_GRACE_SECONDS));
-        if (remote == null && !expired) return order;
-        if (remote != null) verifyAmount(order, remote);
-
         return transactions.execute(tx -> {
             SalesOrder locked = orders.findForUpdate(order.getReceiptNumber()).orElseThrow();
+            midtrans.requireConfiguration();
+            // Fetch after locking so an earlier response cannot overwrite a newer reconciliation.
+            JsonNode remote = midtrans.status(locked.getProviderOrderId());
+            Instant deadline = locked.getPaymentDeadline();
+            boolean expired = deadline != null && Instant.now().isAfter(deadline.plusSeconds(EXPIRY_GRACE_SECONDS));
+            if (remote != null) verifyAmount(locked, remote);
+            if (remote == null && !expired) return locked;
             applyStatus(locked, remote, expired);
             return locked;
         });
@@ -165,7 +166,8 @@ public class OnlinePaymentService {
 
     private Checkout view(SalesOrder order) {
         var payment = midtrans.configured() && order.getPaymentStatus() == PaymentStatus.PENDING
-                && order.getSnapToken() != null && Instant.now().isBefore(order.getPaymentDeadline())
+                && order.getSnapToken() != null && order.getPaymentDeadline() != null
+                && Instant.now().isBefore(order.getPaymentDeadline())
                 ? midtrans.payment(order.getSnapToken()) : null;
         return new Checkout(order, payment);
     }
