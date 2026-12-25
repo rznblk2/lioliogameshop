@@ -1,5 +1,33 @@
+# Hasil build dan data runtime
 target/
 uploads/
+*.log
+
+# Konfigurasi dan riwayat alat lokal
+/.bugx/
+/.agents/skills/bugx/
+/.codex/
+
+# Laporan kuliah dan hasil ekspor diagram lokal
+/Laporan/
+~$*
+
+# Konfigurasi lingkungan lokal
+.env
+.env.*
+!.env.example
+!.env.template
+/src/main/resources/application-local.properties
+/src/main/resources/application-local.yml
+/src/main/resources/application-local.yaml
+
+# IDE dan sistem operasi
 .idea/
 *.iml
-*.log
+/.vscode/
+/.settings/
+/.classpath
+/.project
+.DS_Store
+Thumbs.db
+Desktop.ini

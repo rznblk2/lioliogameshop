@@ -291,3 +291,40 @@ SET @ddl = IF(EXISTS (
 PREPARE migration_stmt FROM @ddl;
 EXECUTE migration_stmt;
 DEALLOCATE PREPARE migration_stmt;
+
+-- Absensi otomatis dan riwayat koreksi
+CREATE TABLE IF NOT EXISTS riwayat_koreksi_absensi (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  id_karyawan varchar(10) NOT NULL,
+  tanggal date NOT NULL,
+  id_admin varchar(10) NOT NULL,
+  waktu datetime NOT NULL,
+  alasan varchar(500) NOT NULL,
+  sebelum text NOT NULL,
+  sesudah text NOT NULL,
+  KEY idx_koreksi (id_karyawan, tanggal)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+SET @ddl = IF(EXISTS (
+  SELECT 1 FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trx_absensi' AND COLUMN_NAME = 'selesai_shift'
+), 'SELECT 1', 'ALTER TABLE trx_absensi ADD COLUMN selesai_shift time DEFAULT NULL');
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+SET @ddl = IF(EXISTS (
+  SELECT 1 FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trx_absensi' AND COLUMN_NAME = 'jenis_absen'
+), 'SELECT 1', 'ALTER TABLE trx_absensi ADD COLUMN jenis_absen varchar(12) DEFAULT NULL');
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+SET @ddl = IF(EXISTS (
+  SELECT 1 FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'trx_absensi' AND COLUMN_NAME = 'nominal_lembur'
+), 'SELECT 1', 'ALTER TABLE trx_absensi ADD COLUMN nominal_lembur int DEFAULT NULL');
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;

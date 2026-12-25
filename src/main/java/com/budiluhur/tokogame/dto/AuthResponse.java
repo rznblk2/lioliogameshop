@@ -8,6 +8,10 @@ public class AuthResponse {
     private String name;
     private String role;
     private String positionTitle;
+    private String attendanceMessage;
+
+    public String getAttendanceMessage() { return attendanceMessage; }
+    public void setAttendanceMessage(String message) { this.attendanceMessage = message; }
 
     public AuthResponse() {
     }

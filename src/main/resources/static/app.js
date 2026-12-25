@@ -1,6 +1,7 @@
 (function () {
   var API_BASE_URL = "";
   var loadingRequests = 0;
+  var loadingTimer;
   var snapReady;
   var renderVersion = 0;
   var stopHeroAnimation;
@@ -39,6 +40,8 @@
     trxTab: "penjualan",
     opsTab: "biaya",
     reportTab: "penjualan",
+    purchaseDate: null,
+    purchaseSupplier: null,
     purchaseDraft: []
   };
 
@@ -90,6 +93,7 @@
     state.staffSession = session;
     saveJson(staffSessionKey, session);
     if (changed) {
+      state.purchaseDate = state.purchaseSupplier = null;
       state.purchaseDraft = [];
       state.posCart = [];
       saveJson("liolio-pos-cart", []);
@@ -141,7 +145,7 @@
   function rp(num) {
     var n = Number(num || 0);
     var formatted = Math.abs(Math.round(n)).toLocaleString("id-ID");
-    return (n < 0 ? "-Rp " : "Rp ") + formatted;
+    return (n < 0 ? "-Rp\u00a0" : "Rp\u00a0") + formatted;
   }
 
   function todayIso() {
@@ -149,17 +153,44 @@
     return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   }
 
+  var alertTimer;
+  var alertAnimation;
+
   function showAlert(message, type) {
     var box = document.getElementById("alert-banner");
     if (!box) return;
+    clearAlert();
     box.className = "alert " + (type === "error" ? "alert-error" : "alert-success");
     box.setAttribute("role", type === "error" ? "alert" : "status");
     box.textContent = message;
     box.hidden = false;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reducedMotion ? "instant" : "smooth" });
+    if (!reducedMotion) {
+      alertAnimation = box.animate([
+        { opacity: 0, transform: "translateY(-10px)" },
+        { opacity: 1, transform: "translateY(0)" }
+      ], { duration: 240, easing: "ease-out" });
+    }
+    alertTimer = window.setTimeout(function () {
+      if (reducedMotion) return clearAlert();
+      var space = box.offsetHeight + parseFloat(getComputedStyle(box).marginBottom);
+      alertAnimation = box.animate([
+        { opacity: 1, transform: "translateY(0)", marginTop: "0px" },
+        { opacity: 0, transform: "translateY(-8px)", marginTop: "0px", offset: 0.55 },
+        { opacity: 0, marginTop: -space + "px" }
+      ], { duration: 360, easing: "ease-in-out", fill: "forwards" });
+      alertAnimation.onfinish = clearAlert;
+    }, type === "error" ? 7000 : 5000);
   }
 
   function clearAlert() {
+    window.clearTimeout(alertTimer);
+    if (alertAnimation) {
+      alertAnimation.onfinish = null;
+      alertAnimation.cancel();
+      alertAnimation = null;
+    }
     var box = document.getElementById("alert-banner");
     if (box) box.hidden = true;
   }
@@ -167,7 +198,12 @@
   function setLoading(active) {
     var el = document.getElementById("loading-banner");
     loadingRequests += active ? 1 : -1;
-    if (el) el.hidden = loadingRequests === 0;
+    if (active && loadingRequests === 1) {
+      loadingTimer = window.setTimeout(function () { el.hidden = false; }, 200);
+    } else if (!loadingRequests) {
+      window.clearTimeout(loadingTimer);
+      el.hidden = true;
+    }
     document.getElementById("app-view").setAttribute("aria-busy", String(loadingRequests > 0));
   }
 
@@ -183,7 +219,7 @@
     setLoading(true);
     try {
       var res = await fetch(API_BASE_URL + path, opts);
-      if (res.ok && (media || opts.download)) return res.blob();
+      if (res.ok && (media || opts.download)) return await res.blob();
       var text = await res.text();
       var data = null;
       try {
@@ -299,7 +335,75 @@
     dlg.showModal();
   }
 
+  function confirmAction(question, source) {
+    var dialog = document.getElementById("confirm-action");
+    if (dialog.open) return Promise.resolve(false);
+    var version = renderVersion;
+    dialog.returnValue = "cancel";
+    dialog.querySelector("#confirm-question").textContent = question;
+    return new Promise(function (resolve) {
+      dialog.addEventListener("close", function () {
+        resolve(dialog.returnValue === "accept" && source.isConnected && version === renderVersion);
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
+  function bindConfirmations() {
+    var questions = new Map(Object.entries({
+      "form-checkout": "Buat pesanan dan lanjutkan ke pembayaran?",
+      "form-modal-retur": "Kirim pengajuan retur?",
+      "form-profil": "Simpan perubahan profil?",
+      "form-pos-checkout": "Proses transaksi kasir dan cetak nota?",
+      "attendance-edit": "Simpan perubahan absensi?",
+      "form-ship": "Simpan status pengiriman dan resi?",
+      "form-add-draft": "Tambahkan produk ke draf pembelian?",
+      "form-save-beli": "Simpan pembelian dan tambahkan stok?",
+      "form-staf-retur": "Simpan data retur?",
+      "form-ops-biaya": "Catat biaya operasional?",
+      "form-gaji": "Simpan data gaji?",
+      "form-kry-mdl": "Simpan data karyawan?",
+      "form-mp": "Simpan data produk?",
+      "form-mk": "Simpan kategori?",
+      "form-mc": "Simpan data pelanggan?",
+      "form-ms": "Simpan data supplier?"
+    }));
+
+    // Submit again after approval so native validation and the chosen submitter are preserved.
+    var approved = new WeakSet();
+    document.addEventListener("submit", async function (event) {
+      var form = event.target;
+      if (approved.has(form)) return;
+      var button = event.submitter;
+      var question = questions.get(form.id);
+      if (form.id === "product-detail-form") {
+        question = button && button.value === "buy" ? "Lanjut ke pembelian langsung?" : "Tambahkan produk ke keranjang?";
+      }
+      if (!question) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!await confirmAction(question, form)) return;
+      if (button && (button.disabled || button.form !== form)) return;
+      approved.add(form);
+      try { form.requestSubmit(button || undefined); }
+      finally { approved.delete(form); }
+    }, true);
+  }
+
+  function chooseStaffExit() {
+    var dialog = document.getElementById("staff-exit");
+    dialog.returnValue = "cancel";
+    return new Promise(function (resolve) {
+      dialog.addEventListener("close", function () { resolve(dialog.returnValue); }, { once: true });
+      dialog.showModal();
+    });
+  }
+
   function closeDialog() {
+    var exit = document.getElementById("staff-exit");
+    if (exit.open) exit.close("cancel");
+    var confirmation = document.getElementById("confirm-action");
+    if (confirmation.open) confirmation.close("cancel");
     var dlg = document.getElementById("app-dialog");
     if (dlg && dlg.open) dlg.close();
   }
@@ -367,7 +471,7 @@
         staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-dashboard" ? "active-solid" : "") + '" data-nav="staf-dashboard">Dashboard</button>';
         staffLinks += '<button type="button" class="nav-item" data-nav="kasir">Kasir</button>';
         staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-absensi" ? "active-solid" : "") + '" data-nav="staf-absensi">Absensi Saya</button>';
-        staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-slip-gaji" ? "active-solid" : "") + '" data-nav="staf-slip-gaji">Slip Gaji Saya</button>';
+        if (!isAdmin()) staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-slip-gaji" ? "active-solid" : "") + '" data-nav="staf-slip-gaji">Slip Gaji Saya</button>';
         if (isAdmin()) staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-rekap-absensi" ? "active-solid" : "") + '" data-nav="staf-rekap-absensi">Rekap Absensi</button>';
         staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-transaksi" ? "active-solid" : "") + '" data-nav="staf-transaksi">Stok &amp; Retur</button>';
         staffLinks += '<button type="button" class="nav-item ' + (state.route === "staf-operasional" ? "active-solid" : "") + '" data-nav="staf-operasional">' + (isAdmin() ? "Gaji &amp; Operasional" : "Biaya Operasional") + '</button>';
@@ -400,10 +504,33 @@
     }
     var logoutBtn = document.getElementById("btn-staff-logout");
     if (logoutBtn) {
-      logoutBtn.addEventListener("click", function () {
-        setStaffSession(null);
-        showAlert("Sesi staf telah ditutup.", "success");
-        navigate("staf-login", false, { replace: true });
+      logoutBtn.addEventListener("click", async function () {
+        var token = currentToken(state.staffSession);
+        logoutBtn.disabled = true;
+        try {
+          var day = await apiFetch("/api/staff/attendance/today").catch(function () { return null; });
+          if (!logoutBtn.isConnected || currentToken(state.staffSession) !== token) return;
+          var message = "Sesi staf telah ditutup.";
+          if (!day) {
+            if (!await confirmAction("Status absensi tidak dapat diperiksa. Keluar sementara tanpa mencatat jam pulang?", this)) return;
+            message = "Sesi ditutup. Periksa absensi saat terhubung kembali.";
+          } else if (day.timeIn && !day.timeOut) {
+            var choice = await chooseStaffExit();
+            if (choice === "cancel" || currentToken(state.staffSession) !== token) return;
+            if (choice === "checkout") {
+              var saved = await apiFetch("/api/staff/attendance/check-out", { method: "POST" });
+              message = "Absen pulang tercatat pukul " + saved.timeOut.slice(11, 16) + " WIB. Sesi ditutup.";
+            } else {
+              message = "Keluar sementara. Jam pulang belum dicatat.";
+            }
+          } else if (!await confirmAction("Keluar dari akun staf?", this)) return;
+          if (currentToken(state.staffSession) !== token) return;
+          setStaffSession(null);
+          navigate("staf-login", false, { replace: true });
+          showAlert(message, "success");
+        } catch (err) {
+          if (currentToken(state.staffSession) === token) showAlert("Gagal keluar. " + err.message, "error");
+        } finally { logoutBtn.disabled = false; }
       });
     }
   }
@@ -423,7 +550,8 @@
     options = options || {};
     if (resetAlert !== false) clearAlert();
     closeDialog();
-    var requestedRoute = route;
+    if (!staffRoutes.includes(route) && !buyerRoutes.includes(route) &&
+        !["beranda", "katalog", "masuk", "staf-login"].includes(route)) route = "beranda";
     var returnTo = options.returnTo;
     if (staffRoutes.includes(route) && !state.staffSession) {
       returnTo = route;
@@ -441,7 +569,8 @@
     state.route = route;
     var hash = "#" + route;
     var historyEntry = returnTo ? { returnTo: returnTo } : {};
-    if (options.replace || route !== requestedRoute || window.location.hash === hash) {
+    if (options.claimId) historyEntry.claimId = options.claimId;
+    if (options.replace || window.location.hash === hash) {
       window.history.replaceState(historyEntry, "", hash);
     } else {
       window.history.pushState(historyEntry, "", hash);
@@ -923,18 +1052,20 @@
     }
 
     root.querySelectorAll("[data-cart-delta]").forEach(function (button) {
-      button.addEventListener("click", function () {
+      button.addEventListener("click", async function () {
         var key = button.getAttribute("data-cart-key");
         var item = items.find(function (entry) { return lineKey(entry) === key; });
         var delta = Number(button.getAttribute("data-cart-delta"));
         if (!item || (delta > 0 && productQuantity(items, item.productId) >= item.maxStock)) return;
+        if (item.quantity + delta <= 0 && !await confirmAction("Hapus produk dari keranjang?", this)) return;
         item.quantity += delta;
         updateItems(items.filter(function (entry) { return entry.quantity > 0; }));
       });
     });
 
     root.querySelectorAll("[data-cart-del]").forEach(function (button) {
-      button.addEventListener("click", function () {
+      button.addEventListener("click", async function () {
+        if (!await confirmAction("Hapus produk dari keranjang?", this)) return;
         var key = button.getAttribute("data-cart-del");
         updateItems(items.filter(function (entry) { return lineKey(entry) !== key; }));
       });
@@ -1076,6 +1207,7 @@
 
     root.querySelectorAll("[data-pay-order]").forEach(function (button) {
       button.addEventListener("click", async function () {
+        if (!await confirmAction("Lanjutkan pembayaran pesanan ini?", this)) return;
         var receipt = button.getAttribute("data-pay-order");
         var token = currentToken(state.buyerSession);
         button.disabled = true;
@@ -1272,29 +1404,57 @@
       }
       if (register) {
         slot.innerHTML = '<form class="form-stack" id="form-b-reg">'
-          + '<div class="field-group"><label for="br-nama">Nama Lengkap</label><input type="text" id="br-nama" name="name" autocomplete="name" maxlength="100" required></div>'
-          + '<div class="field-group"><label for="br-email">Email</label><input type="email" id="br-email" name="email" autocomplete="email" maxlength="100" required></div>'
-          + '<div class="field-group"><label for="br-hp">No. WhatsApp / HP</label><input type="tel" id="br-hp" name="phone" autocomplete="tel" maxlength="20" required></div>'
-          + '<div class="field-group"><label for="br-pass">Kata Sandi</label><input type="password" id="br-pass" name="password" autocomplete="new-password" required></div>'
-          + '<div class="field-group"><label for="br-alamat">Alamat</label><textarea id="br-alamat" name="address" autocomplete="street-address" maxlength="1000" required></textarea></div>'
+          + '<div class="field-group"><label for="br-nama">Nama Lengkap</label><input type="text" id="br-nama" placeholder="Masukkan nama lengkap" name="name" autocomplete="name" maxlength="100" required></div>'
+          + '<div class="field-group"><label for="br-email">Email</label><input type="email" id="br-email" placeholder="nama@contoh.com" name="email" autocomplete="email" maxlength="100" required></div>'
+          + '<div class="field-group"><label for="br-hp">No. WhatsApp / HP</label><input type="tel" id="br-hp" placeholder="Contoh 081234567890" name="phone" autocomplete="tel" maxlength="20" required></div>'
+          + '<div class="field-group"><label for="br-pass">Kata Sandi</label><input type="password" id="br-pass" placeholder="Buat kata sandi" name="password" autocomplete="new-password" required></div>'
+          + '<div class="field-group"><label for="br-alamat">Alamat</label><textarea id="br-alamat" placeholder="Nama jalan, nomor rumah, kecamatan, kota, dan kode pos" name="address" autocomplete="street-address" maxlength="1000" required></textarea></div>'
           + '<p class="alert alert-error auth-error" role="alert" hidden></p><button type="submit" class="btn btn-primary btn-block">Daftar</button></form>';
       } else {
         var inputType = staffLogin ? "text" : "email";
         slot.innerHTML = '<form class="form-stack" id="form-b-login">'
           + '<div class="field-group"><label for="bl-email">' + (staffLogin ? "Username atau ID Staf" : "Email") + '</label>'
-          + '<input type="' + inputType + '" id="bl-email" name="username" autocomplete="username" autocapitalize="none" maxlength="100" required></div>'
-          + '<div class="field-group"><label for="bl-pass">Kata Sandi</label><input type="password" id="bl-pass" name="password" autocomplete="current-password" required></div>'
+          + '<input type="' + inputType + '" id="bl-email" placeholder="' + (staffLogin ? "Masukkan username atau ID staf" : "nama@contoh.com") + '" name="username" autocomplete="username" autocapitalize="none" maxlength="100" required></div>'
+          + '<div class="field-group"><label for="bl-pass">Kata Sandi</label><input type="password" id="bl-pass" placeholder="Masukkan kata sandi" name="password" autocomplete="current-password" required></div>'
           + '<p class="alert alert-error auth-error" role="alert" hidden></p><button type="submit" class="btn btn-primary btn-block">Masuk</button></form>';
       }
 
       var form = slot.querySelector("form");
       var error = form.querySelector(".auth-error");
       if (email) form.querySelector("#bl-email").value = email;
-      form.addEventListener("input", function () { error.hidden = true; });
+      form.noValidate = true;
+      error.id = "auth-feedback";
+      function showAuthError(message, field) {
+        error.textContent = message;
+        error.hidden = false;
+        field.setAttribute("aria-invalid", "true");
+        field.setAttribute("aria-describedby", error.id);
+        field.focus({ preventScroll: true });
+        error.scrollIntoView({ block: "nearest" });
+      }
+      form.addEventListener("input", function () {
+        error.hidden = true;
+        form.querySelectorAll('[aria-invalid="true"]').forEach(function (field) {
+          field.removeAttribute("aria-invalid");
+          field.removeAttribute("aria-describedby");
+        });
+      });
       form.addEventListener("submit", async function (e) {
         e.preventDefault();
         var submit = form.querySelector('button[type="submit"]');
         if (submit.disabled) return;
+        for (var field of form.querySelectorAll("input, textarea")) {
+          if (field.required && !field.value.trim()) {
+            return showAuthError(field.labels[0].textContent + " wajib diisi.", field);
+          }
+          if (field.type === "email" && !field.value.includes("@")) {
+            return showAuthError("Email harus memuat tanda @, misalnya nama@contoh.com.", field);
+          }
+          if (!field.validity.valid) {
+            return showAuthError(field.type === "email" ? "Format email tidak valid. Contoh: nama@contoh.com." : field.validationMessage, field);
+          }
+        }
+        if (register && !await confirmAction("Daftarkan akun dengan email " + form.elements.email.value + "?", form)) return;
         var payload = Object.fromEntries(new FormData(form));
         if (!register) payload.username = payload.username.trim();
         var path = staffLogin ? "/api/auth/login" : register ? "/api/auth/customer/register" : "/api/auth/customer/login";
@@ -1308,11 +1468,19 @@
         error.hidden = true;
         clearAlert();
         try {
-          var session = await apiFetch(path, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-          });
+          function authenticate() {
+            return apiFetch(path, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            });
+          }
+          var session = await authenticate();
+          if (staffLogin && session.confirmOvertime && form.isConnected) {
+            if (!await confirmAction("Hari ini libur. Masuk dan catat kehadiran untuk lembur?", form)) return;
+            payload.confirmOvertime = true;
+            session = await authenticate();
+          }
           if (!form.isConnected) return;
           if (register) {
             showForm(false, payload.email.trim());
@@ -1323,16 +1491,23 @@
           if (staffLogin) setStaffSession(session);
           else setBuyerSession(session, true);
           navigate(destination, false, { replace: true });
+          showAlert("Berhasil masuk." + (session.attendanceMessage ? " " + session.attendanceMessage : ""), "success");
         } catch (err) {
           if (form.isConnected) {
             if (!register && err.status === 401) {
               error.textContent = staffLogin ? "Username/ID staf atau kata sandi salah." : "Email atau kata sandi salah.";
             } else if (!register && (!err.status || err.status >= 500)) {
-              error.textContent = "Login belum bisa diproses. Coba lagi.";
+              error.textContent = err.status === 503 ? err.message : "Login belum bisa diproses. Coba lagi.";
             } else {
               error.textContent = err.message;
             }
-            error.hidden = false;
+            if (!register && err.status === 401) {
+              showAuthError(error.textContent, form.elements.password);
+              form.elements.password.select();
+            } else {
+              error.hidden = false;
+              error.scrollIntoView({ block: "nearest" });
+            }
           }
         } finally {
           submit.disabled = false;
@@ -1368,7 +1543,8 @@
       + '<div class="row-actions" style="justify-content:flex-end;"><button type="button" class="btn btn-outline" data-nav="pesanan">Lihat Pesanan Saya</button><button type="submit" class="btn btn-primary">Simpan Perubahan Profil</button></div>'
       + "</form></div>";
 
-    root.querySelector("#btn-buyer-logout").addEventListener("click", function () {
+    root.querySelector("#btn-buyer-logout").addEventListener("click", async function () {
+      if (!await confirmAction("Keluar dari akun pembeli?", this)) return;
       setBuyerSession(null);
       showAlert("Anda telah keluar dari akun pembeli.", "success");
       navigate("masuk", false, { replace: true });
@@ -1475,7 +1651,8 @@
       });
     });
     root.querySelectorAll("[data-pos-add]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
+      btn.addEventListener("click", async function () {
+        if (!await confirmAction("Tambahkan produk ke nota?", this)) return;
         var p = prodMap[btn.getAttribute("data-pos-add")];
         if (!p || p.stock <= 0) return;
         var item = state.posCart.find(function (x) { return x.productId === p.id; });
@@ -1487,12 +1664,13 @@
       });
     });
     root.querySelectorAll("[data-pos-delta]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
+      btn.addEventListener("click", async function () {
         var id = btn.getAttribute("data-pos-id");
         var delta = Number(btn.getAttribute("data-pos-delta"));
         var idx = state.posCart.findIndex(function (x) { return x.productId === id; });
         if (idx < 0) return;
         var next = state.posCart[idx].quantity + delta;
+        if (next <= 0 && !await confirmAction("Hapus produk dari nota?", this)) return;
         if (next <= 0) state.posCart.splice(idx, 1);
         else if (next > state.posCart[idx].maxStock) return showAlert("Stok tersedia hanya " + state.posCart[idx].maxStock + " unit.", "error");
         else state.posCart[idx].quantity = next;
@@ -1501,7 +1679,8 @@
       });
     });
     root.querySelectorAll("[data-pos-del]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
+      btn.addEventListener("click", async function () {
+        if (!await confirmAction("Hapus produk dari nota?", this)) return;
         var id = btn.getAttribute("data-pos-del");
         state.posCart = state.posCart.filter(function (x) { return x.productId !== id; });
         saveJson("liolio-pos-cart", state.posCart);
@@ -1510,7 +1689,8 @@
     });
     var clearBtn = root.querySelector("#btn-pos-clear");
     if (clearBtn) {
-      clearBtn.addEventListener("click", function () {
+      clearBtn.addEventListener("click", async function () {
+        if (!await confirmAction("Kosongkan seluruh nota kasir?", this)) return;
         state.posCart = [];
         saveJson("liolio-pos-cart", []);
         renderRoute();
@@ -1548,11 +1728,11 @@
   }
 
   function renderAttendanceToday(day, name) {
-    var action = day.timeOut ? "" : '<button type="button" class="btn btn-primary" data-attendance-action="'
+    var action = day.timeOut || day.absence ? "" : '<button type="button" class="btn btn-primary" data-attendance-action="'
       + (day.timeIn ? 'check-out">Absen Pulang' : 'check-in">Absen Masuk') + '</button>';
-    return '<section class="card staff-attendance"><div class="page-head"><div><h2>Shift Hari Ini</h2>'
+    return '<section class="card staff-attendance"><div class="page-head"><div><h2>Jadwal dan absensi</h2>'
       + (name ? '<p class="page-lead">' + esc(name) + '</p>' : '')
-      + '<p class="page-lead">' + esc(day.date) + ' &middot; ' + (day.shiftStart ? 'Mulai ' + esc(day.shiftStart.slice(0, 5)) + ' WIB' : 'Hari libur') + '</p></div>'
+      + '<p class="page-lead">' + esc(day.date) + ' &middot; ' + (day.shiftStart ? esc(day.shiftStart.slice(0, 5)) + ' sampai ' + esc(day.shiftEnd.slice(0, 5)) + ' WIB' : 'Hari libur') + '</p></div>'
       + '<span class="chip chip-indigo">' + esc(day.status) + '</span></div>'
       + '<div class="row-actions"><span>Masuk ' + esc(day.timeIn ? day.timeIn.slice(11, 16) : "-")
       + ' &middot; Pulang ' + esc(day.timeOut ? day.timeOut.slice(11, 16) : "-") + '</span>' + action
@@ -1563,6 +1743,7 @@
     var button = root.querySelector("[data-attendance-action]");
     if (!button) return;
     button.addEventListener("click", async function () {
+      if (!await confirmAction(button.textContent.trim() + " sekarang?", this)) return;
       button.disabled = true;
       try {
         await apiFetch("/api/staff/attendance/" + button.getAttribute("data-attendance-action"), { method: "POST" });
@@ -1580,11 +1761,13 @@
       + days.map(function (day) {
         var minutes = day.workedMinutes;
         var duration = minutes == null ? "-" : Math.floor(minutes / 60) + " j " + (minutes % 60) + " m";
-        return '<tr><td>' + esc(day.date) + '</td><td>' + esc(day.shiftStart ? day.shiftStart.slice(0, 5) : "Libur")
+        return '<tr><td class="table-date">' + esc(day.date) + '</td><td>' + esc(day.shiftStart ? day.shiftStart.slice(0, 5) + " - " + day.shiftEnd.slice(0, 5) : "Libur")
           + '</td><td>' + esc(day.timeIn ? day.timeIn.replace("T", " ").slice(0, 16) : "-")
           + '</td><td>' + esc(day.timeOut ? day.timeOut.replace("T", " ").slice(0, 16) : "-")
           + '</td><td>' + duration + '</td><td>' + esc(day.status) + '</td><td>' + rp(day.attendanceAmount)
-          + '</td><td>' + rp(day.overtimeAmount) + '</td></tr>';
+          + '</td><td>' + rp(day.overtimeAmount)
+          + (day.overtimeMinutes ? "<br>" + day.overtimeMinutes + " menit" : "")
+          + (day.overtimeStatus ? "<br>" + esc(day.overtimeStatus) : "") + '</td></tr>';
       }).join("") + '</tbody></table></div></div>';
   }
 
@@ -1623,6 +1806,12 @@
       }).join("") + '</div>' : '<div class="empty-state">Belum ada slip gaji.</div>');
   }
 
+  function describeChange(raw) {
+    var day = JSON.parse(raw);
+    var schedule = day.shiftStart ? day.shiftStart.slice(0, 5) + " - " + day.shiftEnd.slice(0, 5) : "Libur";
+    return esc([schedule, day.status, day.timeIn || "-", day.timeOut || "-", day.overtimeStatus || "-", rp(day.overtimeAmount)].join(" | "));
+  }
+
   async function renderAttendanceAdmin(root) {
     var employees = await apiFetch("/api/staff/employees");
     if (!employees.length) {
@@ -1634,7 +1823,8 @@
     var date = selected.date, month = date.slice(0, 7);
     var employeeQuery = "employeeId=" + encodeURIComponent(selected.employeeId);
     var dateQuery = employeeQuery + "&date=" + encodeURIComponent(date);
-    var [days, day, totals] = await Promise.all([
+    var [changes, days, day, totals] = await Promise.all([
+      apiFetch("/api/staff/attendance/changes?" + dateQuery),
       apiFetch("/api/staff/attendance?" + employeeQuery + "&month=" + encodeURIComponent(month)),
       apiFetch("/api/staff/attendance/day?" + dateQuery),
       apiFetch("/api/staff/attendance/summary?" + employeeQuery + "&month=" + encodeURIComponent(month))
@@ -1648,20 +1838,46 @@
       + ' &middot; WIB. Kosongkan jam shift untuk menetapkan hari libur.</p>'
       + '<form class="form-stack" id="attendance-edit"><div class="form-grid-2">'
       + '<div class="field-group"><label for="att-shift">Mulai shift</label><input type="time" id="att-shift" value="' + esc(day.shiftStart ? day.shiftStart.slice(0, 5) : "") + '"></div>'
-      + '<div class="field-group"><label for="att-overtime">Lembur pada hari libur</label><select id="att-overtime"><option>Menunggu</option><option>Disetujui</option><option>Ditolak</option></select></div>'
+      + '<div class="field-group"><label for="att-end">Selesai shift</label><input type="time" id="att-end" value="' + esc(day.shiftEnd ? day.shiftEnd.slice(0, 5) : "") + '"></div>'
+      + '<div class="field-group"><label for="att-absence">Kehadiran</label><select id="att-absence"><option value="">Ikuti jam absensi</option><option>Izin</option><option>Sakit</option><option>Cuti</option><option>Alpa</option></select></div>'
+      + '<div class="field-group"><label for="att-reason">Alasan perubahan</label><input type="text" id="att-reason" maxlength="500" required placeholder="Misalnya koreksi jam pulang"></div>'
       + '<div class="field-group"><label for="att-in">Absen masuk</label><input type="datetime-local" step="1" id="att-in" value="' + esc(day.timeIn || "") + '"></div>'
       + '<div class="field-group"><label for="att-out">Absen pulang</label><input type="datetime-local" step="1" id="att-out" value="' + esc(day.timeOut || "") + '"></div>'
-      + '</div><div class="row-actions"><button class="btn btn-primary" type="submit">Simpan Absensi</button></div></form></section>'
-      + '<div class="section-bar"><h2>Rekap ' + esc(month) + '</h2></div><p class="page-lead">' + totals.attendanceDays + ' hari hadir tepat waktu &middot; '
+      + '<div class="field-group"><label for="att-overtime">Persetujuan lembur</label><select id="att-overtime"><option>Menunggu</option><option>Disetujui</option><option>Ditolak</option></select></div>'
+      + '<div class="field-group"><label for="att-amount">Nominal lembur per hari (Rp)</label><input type="number" min="1" max="2147483647" id="att-amount" value="' + (day.overtimeAmount || 50000) + '"></div>'
+      + '</div><p class="page-lead">Lembur minimal 60 menit setelah shift atau pada hari libur. Nominal awal Rp50.000 per hari.</p>'
+      + '<div class="row-actions"><button class="btn btn-primary" type="submit">Simpan Absensi</button></div></form>'
+      + '<details class="attendance-history"><summary>Riwayat perubahan (' + changes.length + ')</summary>'
+      + changes.map(function (change) {
+          return "<p><strong>" + esc(change.changedAt.replace("T", " ")) + " WIB - " + esc(change.adminId) + "</strong><br>"
+            + esc(change.reason) + "<br>Sebelum: " + describeChange(change.beforeData)
+            + "<br>Sesudah: " + describeChange(change.afterData) + "</p>";
+        }).join("") + "</details></section>"
+      + '<div class="section-bar"><h2>Rekap ' + esc(month) + '</h2></div><p class="page-lead">' + totals.attendanceDays + ' hari mendapat uang hadir &middot; '
       + totals.overtimeDays + ' lembur disetujui &middot; ' + totals.pendingDays + ' perlu ditinjau &middot; Tambahan '
       + rp(totals.attendanceAmount + totals.overtimeAmount) + '</p>' + renderAttendanceTable(days);
     root.querySelector("#att-employee").value = selected.employeeId;
     root.querySelector("#att-overtime").value = day.overtimeStatus || "Menunggu";
     var overtime = root.querySelector("#att-overtime");
     var shift = root.querySelector("#att-shift");
-    function syncOvertime() { overtime.disabled = Boolean(shift.value); }
-    shift.addEventListener("input", syncOvertime);
-    syncOvertime();
+    var end = root.querySelector("#att-end");
+    var absence = root.querySelector("#att-absence");
+    var timeIn = root.querySelector("#att-in");
+    var timeOut = root.querySelector("#att-out");
+    var amount = root.querySelector("#att-amount");
+    absence.value = day.absence || "";
+    function syncAttendance() {
+      end.disabled = absence.disabled = !shift.value;
+      end.required = Boolean(shift.value);
+      timeIn.disabled = timeOut.disabled = !!(shift.value && absence.value);
+      overtime.disabled = timeIn.disabled || !timeIn.value || !timeOut.value;
+      amount.disabled = overtime.disabled || overtime.value !== "Disetujui";
+      amount.required = !amount.disabled;
+    }
+    [shift, end, absence, timeIn, timeOut, overtime].forEach(function (input) {
+      input.addEventListener("input", syncAttendance);
+    });
+    syncAttendance();
     root.querySelector("#attendance-filter").addEventListener("submit", function (event) {
       event.preventDefault();
       state.attendanceAdmin = { employeeId: root.querySelector("#att-employee").value, date: root.querySelector("#att-date").value };
@@ -1674,8 +1890,14 @@
       try {
         await apiFetch("/api/staff/attendance/day?" + dateQuery, {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ shiftStart: shift.value || null, timeIn: root.querySelector("#att-in").value || null,
-            timeOut: root.querySelector("#att-out").value || null, overtimeStatus: overtime.value })
+          body: JSON.stringify({
+            shiftStart: shift.value || null, shiftEnd: end.disabled ? null : end.value,
+            timeIn: timeIn.disabled ? null : timeIn.value || null, timeOut: timeOut.disabled ? null : timeOut.value || null,
+            absence: absence.disabled ? null : absence.value || null,
+            overtimeStatus: overtime.disabled ? null : overtime.value,
+            overtimeAmount: amount.disabled ? null : Number(amount.value),
+            reason: root.querySelector("#att-reason").value.trim()
+          })
         });
         showAlert("Absensi diperbarui.", "success");
         renderRoute();
@@ -1693,18 +1915,18 @@
     var recentRows = (data.recentSales || []).filter(function (o) {
       return !o.paymentStatus || o.paymentStatus === "PAID";
     }).map(function (o) {
-      return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.receiptNumber) + "</td><td>" + esc(o.saleDate) + '</td><td class="mono">' + esc(o.customerId) + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.totalPaid) + "</td></tr>";
+      return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.receiptNumber) + "</td><td class='table-date'>" + esc(o.saleDate) + '</td><td class="mono">' + esc(o.customerId) + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.totalPaid) + "</td></tr>";
     }).join("");
     var lowRows = (data.lowStockProducts || []).map(function (p) {
       return '<div class="cart-row"><div><div style="font-size:0.78rem; font-weight:700; color:var(--rose-soft-ink);">' + esc(p.platform) + " | Sisa " + p.stock + ' unit (<span class="mono">' + esc(p.id) + '</span>)</div><div style="font-weight:700;">' + esc(p.name) + '</div></div><button type="button" class="btn btn-rose btn-sm" data-dash-restock="' + esc(p.id) + '">+ Restock</button></div>';
     }).join("") || '<p style="margin:0; color:var(--text-muted);">Seluruh stok berada pada batas aman.</p>';
     var retRows = (data.openReturns || []).map(function (r) {
       var mediaBtn = r.mediaPath ? '<button type="button" class="btn btn-outline btn-sm" data-d-media="' + esc(r.mediaPath) + '" data-d-type="' + esc(r.mediaType) + '" data-d-code="' + esc(r.id) + '">Lihat Bukti</button>' : "";
-      return '<div style="padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--border);"><div class="mono" style="font-size:0.78rem; font-weight:700; color:var(--amber-soft-ink);">' + esc(r.id) + " | Nota " + esc(r.receiptNumber) + '</div><div style="font-weight:700; margin:4px 0;">' + esc(r.productId) + " (" + r.quantity + ' unit)</div><div style="font-size:0.86rem; color:var(--text-muted); margin-bottom:10px;">' + esc(r.reason) + '</div><div class="row-actions"><button type="button" class="btn btn-primary btn-sm" data-go-ret>Kelola Retur</button>' + mediaBtn + "</div></div>";
+      return '<div style="padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--border);"><div class="mono" style="font-size:0.78rem; font-weight:700; color:var(--amber-soft-ink);">' + esc(r.id) + " | Nota " + esc(r.receiptNumber) + '</div><div style="font-weight:700; margin:4px 0;">' + esc(r.productId) + " (" + r.quantity + ' unit)</div><div style="font-size:0.86rem; color:var(--text-muted); margin-bottom:10px;">' + esc(r.reason) + '</div><div class="row-actions"><button type="button" class="btn btn-primary btn-sm" data-go-ret="' + esc(r.id) + '">Kelola Retur</button>' + mediaBtn + "</div></div>";
     }).join("") || '<p style="margin:0; color:var(--text-muted);">Tidak ada antrean retur aktif.</p>';
 
     root.innerHTML =
-      '<section class="card" style="margin-bottom:24px;"><div class="page-head" style="margin-bottom:0;"><div><h1>Dashboard Operasional LioLio</h1></div><div class="row-actions"><button type="button" class="btn btn-rose" id="btn-dash-beli">+ Input Stok Masuk</button></div></div></section>'
+      '<div class="page-head"><h1>Dashboard Operasional LioLio</h1><button type="button" class="btn btn-rose" id="btn-dash-beli">+ Input Stok Masuk</button></div>'
       + renderAttendanceToday(attendance, state.staffSession.name)
       + '<section class="kpi-grid">'
       + '<article class="kpi-card kpi-indigo"><div class="kpi-label">Omzet Penjualan</div><div class="kpi-value">' + rp(s.revenue) + '</div><div class="kpi-note">Total dari ' + s.receiptCount + " nota transaksi</div></article>"
@@ -1725,7 +1947,7 @@
       });
     });
     root.querySelectorAll("[data-go-ret]").forEach(function (b) {
-      b.addEventListener("click", function () { state.trxTab = "retur"; navigate("staf-transaksi"); });
+      b.addEventListener("click", function () { state.trxTab = "retur"; navigate("staf-transaksi", true, { claimId: b.dataset.goRet }); });
     });
     root.querySelectorAll("[data-d-media]").forEach(function (b) {
       b.addEventListener("click", function () { openMediaViewer(b.getAttribute("data-d-media"), b.getAttribute("data-d-type"), b.getAttribute("data-d-code")); });
@@ -1753,7 +1975,7 @@
           var st = shippable ? (o.shippingStatus || "Menunggu Dikirim") : o.channel === "ONLINE" ? paymentLabel(o.paymentStatus) : "";
           var sc = st === "Selesai" ? "chip-mint" : (st === "Dikirim" ? "chip-indigo" : "chip-amber");
           var resiTxt = o.trackingNumber ? '<div class="mono" style="font-size:0.8rem; margin-top:4px;">Resi: ' + esc(o.trackingNumber) + "</div>" : "";
-          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.receiptNumber) + "</td><td>" + esc(o.saleDate) + '</td><td class="mono">' + esc(o.customerId) + "</td><td>" + esc(o.channel) + "</td><td>" + esc(o.cashierId || "-") + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.totalPaid) + '</td><td>' + (st ? '<span class="chip ' + sc + '">' + esc(st) + '</span>' + resiTxt : '&ndash;') + '</td><td><div class="row-actions"><button type="button" class="btn btn-outline btn-sm" data-trx-nota="' + esc(o.receiptNumber) + '">Lihat Struk</button>' + (shippable ? '<button type="button" class="btn btn-primary btn-sm" data-ship-nota="' + esc(o.receiptNumber) + '">Pengiriman</button>' : "") + '</div></td></tr>';
+          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.receiptNumber) + "</td><td class='table-date'>" + esc(o.saleDate) + '</td><td class="mono">' + esc(o.customerId) + "</td><td>" + esc(o.channel) + "</td><td>" + esc(o.cashierId || "-") + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.totalPaid) + '</td><td>' + (st ? '<span class="chip ' + sc + '">' + esc(st) + '</span>' + resiTxt : '&ndash;') + '</td><td><div class="row-actions"><button type="button" class="btn btn-outline btn-sm" data-trx-nota="' + esc(o.receiptNumber) + '">Lihat Struk</button>' + (shippable ? '<button type="button" class="btn btn-primary btn-sm" data-ship-nota="' + esc(o.receiptNumber) + '">Pengiriman</button>' : "") + '</div></td></tr>';
         }).join("") + "</tbody></table></div></div>";
     } else if (state.trxTab === "pembelian") {
       var prodOpts = products.map(function (p) { return '<option value="' + esc(p.id) + '" data-hp="' + p.purchasePrice + '">' + esc(p.name) + " (Stok: " + p.stock + ")</option>"; }).join("");
@@ -1774,14 +1996,15 @@
             var pName = prodMap[i.productId] ? prodMap[i.productId].name : i.productId;
             return '<div style="font-size:0.82rem;">' + esc(pName) + " (+" + i.quantityIn + " x " + rp(i.unitPurchasePrice) + ")</div>";
           }).join("");
-          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(po.invoiceNumber) + "</td><td>" + esc(po.purchaseDate) + "</td><td>" + esc(supName) + "</td><td>" + dets + '</td><td style="font-weight:700;">' + rp(po.totalAmount) + "</td></tr>";
+          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(po.invoiceNumber) + "</td><td class='table-date'>" + esc(po.purchaseDate) + "</td><td>" + esc(supName) + "</td><td>" + dets + '</td><td style="font-weight:700;">' + rp(po.totalAmount) + "</td></tr>";
         }).join("") + "</tbody></table></div></div>";
     } else {
-      var notaOpts = sales.map(function (o) { return '<option value="' + esc(o.receiptNumber) + '">' + esc(o.receiptNumber) + " (" + esc(o.customerId) + ")</option>"; }).join("");
-      var prodOptsR = products.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + "</option>"; }).join("");
+      var paidSales = sales.filter(function (o) { return o.paymentStatus === "PAID"; });
+      var notaOpts = paidSales.map(function (o) { return '<option value="' + esc(o.receiptNumber) + '">' + esc(o.receiptNumber) + " (" + esc(o.customerId) + ")</option>"; }).join("");
+
       bodyHtml = '<section class="card" style="margin-bottom:24px;"><span class="chip chip-indigo" style="margin-bottom:8px;">LAYANAN GARANSI</span><h2>Input Pengajuan Retur Baru</h2>'
         + '<form class="form-stack" id="form-staf-retur" style="margin-top:12px;">'
-        + '<div class="form-grid-3"><div class="field-group"><label for="sr-tgl">Tanggal Retur</label><input type="date" id="sr-tgl" value="' + todayIso() + '" required></div><div class="field-group"><label for="sr-nota">No. Nota</label><select id="sr-nota">' + notaOpts + '</select></div><div class="field-group"><label for="sr-prod">Produk</label><select id="sr-prod">' + prodOptsR + "</select></div></div>"
+        + '<div class="form-grid-3"><div class="field-group"><label for="sr-tgl">Tanggal Retur</label><input type="date" id="sr-tgl" value="' + todayIso() + '" required></div><div class="field-group"><label for="sr-nota">No. Nota</label><select id="sr-nota">' + notaOpts + '</select></div><div class="field-group"><label for="sr-prod">Produk</label><select id="sr-prod" required></select></div></div>'
         + '<div class="form-grid-3"><div class="field-group"><label for="sr-qty">Qty Retur</label><input type="number" id="sr-qty" min="1" value="1" required></div><div class="field-group"><label for="sr-alasan">Alasan Kendala</label><input type="text" id="sr-alasan" required placeholder="Jelaskan kendala unit"></div><div class="field-group"><label for="sr-media">Bukti Foto / Video</label><input type="file" id="sr-media" accept="image/*,video/*"></div></div>'
         + '<div class="form-grid-2"><div class="field-group"><label for="sr-solusi">Penyelesaian</label><select id="sr-solusi"><option value="Tukar Unit Baru">Tukar Unit Baru</option><option value="Servis Garansi">Servis Garansi</option><option value="Refund">Refund Dana</option></select></div><div class="field-group"><label for="sr-status">Status</label><select id="sr-status"><option value="Diproses">Diproses</option><option value="Selesai">Selesai</option><option value="Ditolak">Ditolak</option></select></div></div>'
         + '<div id="sr-prev" class="media-preview-box" hidden></div><div style="display:flex; justify-content:flex-end;"><button type="submit" class="btn btn-primary">Simpan Data Retur</button></div></form></section>'
@@ -1789,7 +2012,7 @@
         + returns.map(function (r) {
           var pName = prodMap[r.productId] ? prodMap[r.productId].name : r.productId;
           var mb = r.mediaPath ? '<button type="button" class="btn btn-outline btn-sm" data-sr-media="' + esc(r.mediaPath) + '" data-sr-type="' + esc(r.mediaType) + '" data-sr-code="' + esc(r.id) + '">' + (r.mediaType === "VIDEO" ? "Putar Video" : "Lihat Foto") + "</button>" : '<span style="font-size:0.8rem; color:var(--text-muted);">Tanpa file</span>';
-          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(r.id) + "</td><td>" + esc(r.returnDate) + '</td><td class="mono">' + esc(r.receiptNumber) + "</td><td>" + esc(pName) + "</td><td>" + r.quantity + "</td><td>" + esc(r.reason) + "</td><td>" + mb + '</td><td><div class="row-actions"><select data-ret-sel="' + esc(r.id) + '" style="min-width:115px; padding:6px;"><option value="Diproses" ' + (r.status === "Diproses" ? "selected" : "") + '>Diproses</option><option value="Selesai" ' + (r.status === "Selesai" ? "selected" : "") + '>Selesai</option><option value="Ditolak" ' + (r.status === "Ditolak" ? "selected" : "") + '>Ditolak</option></select><button type="button" class="btn btn-soft btn-sm" data-ret-save="' + esc(r.id) + '">Simpan</button></div></td></tr>';
+          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(r.id) + "</td><td class='table-date'>" + esc(r.returnDate) + '</td><td class="mono">' + esc(r.receiptNumber) + "</td><td>" + esc(pName) + "</td><td>" + r.quantity + "</td><td>" + esc(r.reason) + "</td><td>" + mb + '</td><td><div class="row-actions"><select data-ret-sel="' + esc(r.id) + '" style="min-width:115px; padding:6px;"><option value="Diproses" ' + (r.status === "Diproses" ? "selected" : "") + '>Diproses</option><option value="Selesai" ' + (r.status === "Selesai" ? "selected" : "") + '>Selesai</option><option value="Ditolak" ' + (r.status === "Ditolak" ? "selected" : "") + '>Ditolak</option></select><button type="button" class="btn btn-soft btn-sm" data-ret-save="' + esc(r.id) + '">Simpan</button></div></td></tr>';
         }).join("") + "</tbody></table></div></div>";
     }
 
@@ -1842,6 +2065,13 @@
     });
 
     if (state.trxTab === "pembelian") {
+      var date = root.querySelector("#pb-tgl");
+      var supplier = root.querySelector("#pb-sup");
+      if (state.purchaseDate !== null) date.value = state.purchaseDate;
+      if (state.purchaseSupplier !== null) supplier.value = state.purchaseSupplier;
+      supplier.required = true;
+      date.addEventListener("input", function () { state.purchaseDate = date.value; });
+      supplier.addEventListener("change", function () { state.purchaseSupplier = supplier.value; });
       var sel = root.querySelector("#bd-prod"), inpHp = root.querySelector("#bd-hp");
       if (state.restockProduct && prodMap[state.restockProduct]) sel.value = state.restockProduct;
       state.restockProduct = null;
@@ -1855,7 +2085,11 @@
         renderRoute();
       });
       root.querySelectorAll("[data-del-draft]").forEach(function (b) {
-        b.addEventListener("click", function () { state.purchaseDraft.splice(Number(b.getAttribute("data-del-draft")), 1); renderRoute(); });
+        b.addEventListener("click", async function () {
+          if (!await confirmAction("Hapus item dari draf pembelian?", this)) return;
+          state.purchaseDraft.splice(Number(b.getAttribute("data-del-draft")), 1);
+          renderRoute();
+        });
       });
       root.querySelector("#form-save-beli").addEventListener("submit", async function (e) {
         e.preventDefault();
@@ -1872,6 +2106,7 @@
               items: state.purchaseDraft.map(function (d) { return { productId: d.productId, quantityIn: d.quantityIn, unitPurchasePrice: d.unitPurchasePrice }; })
             })
           });
+          state.purchaseDate = state.purchaseSupplier = null;
           state.purchaseDraft = [];
           showAlert("Faktur pembelian " + created.invoiceNumber + " berhasil disimpan dan stok bertambah.", "success");
           renderRoute();
@@ -1880,6 +2115,45 @@
     }
 
     if (state.trxTab === "retur") {
+      var receipt = root.querySelector("#sr-nota");
+      var product = root.querySelector("#sr-prod");
+      var qty = root.querySelector("#sr-qty");
+      var status = root.querySelector("#sr-status");
+      var saveReturn = root.querySelector("#form-staf-retur [type=submit]");
+      function updateReturnLimit() {
+        var option = product.selectedOptions[0];
+        var limit = option ? Number(option.dataset.limit || 0) : 0;
+        qty.max = limit;
+        qty.value = Math.min(limit, Math.max(1, Number(qty.value) || 1));
+        qty.disabled = saveReturn.disabled = !limit;
+      }
+      function updateReturnProducts() {
+        var order = paidSales.find(function (o) { return o.receiptNumber === receipt.value; });
+        var counts = new Map();
+        (order ? order.items : []).forEach(function (item) {
+          counts.set(item.productId, (counts.get(item.productId) || 0) + item.quantity);
+        });
+        if (status.value !== "Ditolak") returns.forEach(function (r) {
+          if (r.receiptNumber === receipt.value && r.status !== "Ditolak" && counts.has(r.productId)) {
+            counts.set(r.productId, counts.get(r.productId) - r.quantity);
+          }
+        });
+        var previous = product.value;
+        product.replaceChildren();
+        counts.forEach(function (limit, id) {
+          if (limit <= 0) return;
+          var option = new Option((prodMap[id] || {}).name || id, id);
+          option.dataset.limit = limit;
+          product.add(option);
+          if (id === previous) product.value = id;
+        });
+        if (!product.length) product.add(new Option("Tidak ada unit yang bisa diretur", ""));
+        updateReturnLimit();
+      }
+      receipt.addEventListener("change", updateReturnProducts);
+      status.addEventListener("change", updateReturnProducts);
+      product.addEventListener("change", updateReturnLimit);
+      updateReturnProducts();
       bindFilePreview(root.querySelector("#sr-media"), root.querySelector("#sr-prev"));
       root.querySelector("#form-staf-retur").addEventListener("submit", async function (e) {
         e.preventDefault();
@@ -1905,6 +2179,7 @@
         b.addEventListener("click", async function () {
           var id = b.getAttribute("data-ret-save");
           var st = root.querySelector('[data-ret-sel="' + id + '"]').value;
+          if (!await confirmAction("Ubah status retur " + id + " menjadi " + st + "?", b)) return;
           try {
             await apiFetch("/api/staff/returns/" + encodeURIComponent(id) + "/status", {
               method: "PATCH",
@@ -1931,7 +2206,7 @@
     var bodyHtml = "";
     if (state.opsTab === "biaya") {
       var expRows = (expData.expenses || []).map(function (o) {
-        return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.id) + "</td><td>" + esc(o.expenseDate) + '</td><td><span class="chip chip-amber">' + esc(o.category) + "</span></td><td>" + esc(o.description) + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.amount) + "</td>" + (isAdmin() ? '<td><button type="button" class="btn btn-danger-soft btn-sm" data-del-ops="' + esc(o.id) + '">Hapus</button></td>' : "") + "</tr>";
+        return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(o.id) + "</td><td class='table-date'>" + esc(o.expenseDate) + '</td><td><span class="chip chip-amber">' + esc(o.category) + "</span></td><td>" + esc(o.description) + "</td><td>" + esc(o.paymentMethod) + '</td><td style="font-weight:700;">' + rp(o.amount) + "</td>" + (isAdmin() ? '<td><button type="button" class="btn btn-danger-soft btn-sm" data-del-ops="' + esc(o.id) + '">Hapus</button></td>' : "") + "</tr>";
       }).join("");
       var rekapRows = (expData.combinedReport || []).map(function (r) {
         return '<tr><td class="mono" style="font-weight:700;">' + esc(r.id_pengeluaran) + "</td><td>" + esc(r.tanggal) + '</td><td><span class="chip ' + (r.jenis_pengeluaran === "Gaji Karyawan" ? "chip-indigo" : "chip-amber") + '">' + esc(r.jenis_pengeluaran) + "</span></td><td>" + esc(r.rincian) + '</td><td class="mono">' + esc(r.id_karyawan) + '</td><td style="font-weight:700;">' + rp(r.nominal) + '</td><td><span class="chip chip-mint">' + esc(r.status) + "</span></td></tr>";
@@ -1949,7 +2224,7 @@
       var empOpts = employees.map(function (e) { return '<option value="' + esc(e.id) + '" data-gp="' + e.baseSalary + '">' + esc(e.id) + " - " + esc(e.name) + " (" + esc(e.role) + ")</option>"; }).join("");
       var gajRows = payrolls.map(function (g) {
         var en = empMap[g.employeeId] ? empMap[g.employeeId].name + " (" + empMap[g.employeeId].role + ")" : g.employeeId;
-        return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(g.id) + "</td><td>" + esc(g.paymentDate) + "</td><td><strong>" + esc(g.salaryPeriod) + "</strong></td><td>" + esc(en) + "</td><td>" + rp(g.baseSalary) + "</td><td>" + rp(g.allowance) + "</td><td>" + rp(g.deduction) + '</td><td style="font-weight:800;">' + rp(g.totalSalary) + '</td><td><span class="chip chip-mint">' + esc(g.paymentStatus) + '</span></td><td><div class="row-actions">' + (g.paymentStatus === "Diproses" ? '<button type="button" class="btn btn-outline btn-sm" data-pay-gaji="' + esc(g.id) + '">Tandai Lunas</button>' : "") + '<button type="button" class="btn btn-danger-soft btn-sm" data-del-gaji="' + esc(g.id) + '">Hapus</button></div></td></tr>';
+        return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(g.id) + "</td><td class='table-date'>" + esc(g.paymentDate) + "</td><td><strong>" + esc(g.salaryPeriod) + "</strong></td><td>" + esc(en) + "</td><td>" + rp(g.baseSalary) + "</td><td>" + rp(g.allowance) + "</td><td>" + rp(g.deduction) + '</td><td style="font-weight:800;">' + rp(g.totalSalary) + '</td><td><span class="chip chip-mint">' + esc(g.paymentStatus) + '</span></td><td><div class="row-actions">' + (g.paymentStatus === "Diproses" ? '<button type="button" class="btn btn-outline btn-sm" data-pay-gaji="' + esc(g.id) + '">Tandai Lunas</button>' : "") + (g.attendanceMonth && g.paymentStatus === "Lunas" ? "" : '<button type="button" class="btn btn-danger-soft btn-sm" data-del-gaji="' + esc(g.id) + '">Hapus</button>') + '</div></td></tr>';
       }).join("");
       bodyHtml = '<section class="card" style="margin-bottom:24px;"><h2>Input Pembayaran Gaji Karyawan</h2>'
         + '<form class="form-stack" id="form-gaji" style="margin-top:12px;">'
@@ -2000,6 +2275,7 @@
       });
       root.querySelectorAll("[data-del-ops]").forEach(function (b) {
         b.addEventListener("click", async function () {
+          if (!await confirmAction("Hapus biaya operasional ini?", this)) return;
           try { await apiFetch("/api/staff/expenses/" + encodeURIComponent(b.getAttribute("data-del-ops")), { method: "DELETE" }); showAlert("Biaya operasional dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2036,7 +2312,7 @@
         try {
           var recap = await apiFetch("/api/staff/attendance/summary?" + new URLSearchParams({ employeeId: employee, month: month }));
           if (attendanceMonth.value === month && selE.value === employee && includeAttendance.checked) {
-            summary.textContent = recap.attendanceDays + " hari tepat waktu (" + rp(recap.attendanceAmount) + ") + "
+            summary.textContent = recap.attendanceDays + " hari mendapat uang hadir (" + rp(recap.attendanceAmount) + ") + "
               + recap.overtimeDays + " lembur (" + rp(recap.overtimeAmount) + "). "
               + (recap.pendingDays ? recap.pendingDays + " hari perlu ditinjau." : "");
           }
@@ -2074,6 +2350,7 @@
       });
       root.querySelectorAll("[data-pay-gaji]").forEach(function (b) {
         b.addEventListener("click", async function () {
+          if (!await confirmAction("Tandai gaji ini sebagai lunas?", this)) return;
           b.disabled = true;
           try {
             await apiFetch("/api/staff/payrolls/" + encodeURIComponent(b.getAttribute("data-pay-gaji")) + "/paid", { method: "PATCH" });
@@ -2085,6 +2362,7 @@
       });
       root.querySelectorAll("[data-del-gaji]").forEach(function (b) {
         b.addEventListener("click", async function () {
+          if (!await confirmAction("Hapus data gaji ini?", this)) return;
           try { await apiFetch("/api/staff/payrolls/" + encodeURIComponent(b.getAttribute("data-del-gaji")), { method: "DELETE" }); showAlert("Data gaji dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2140,6 +2418,7 @@
       });
       root.querySelectorAll("[data-del-kry]").forEach(function (b) {
         b.addEventListener("click", async function () {
+          if (!await confirmAction("Hapus data karyawan ini?", this)) return;
           try { await apiFetch("/api/staff/employees/" + encodeURIComponent(b.getAttribute("data-del-kry")), { method: "DELETE" }); showAlert("Karyawan dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2184,7 +2463,7 @@
       bodyHtml = '<div class="row-actions" style="justify-content:flex-end; margin-bottom:12px;"><button type="button" class="btn btn-outline btn-sm" id="btn-pdf-rep">Cetak / Unduh PDF</button><button type="button" class="btn btn-soft btn-sm" id="btn-csv-rep">Unduh CSV Penjualan</button></div>'
         + '<div class="table-wrap"><div class="table-scroll"><table class="data-table"><thead><tr><th>No. Nota</th><th>Tanggal</th><th>Pelanggan</th><th>Produk</th><th>Qty</th><th>Harga Beli</th><th>Harga Jual</th><th>Subtotal</th><th>Untung / Rugi</th><th>Metode</th></tr></thead><tbody>'
         + rows.map(function (r) {
-          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(r.no_nota) + "</td><td>" + esc(r.tanggal_jual) + "</td><td>" + esc(r.nama_pelanggan) + "</td><td>" + esc(r.nama_produk) + "</td><td>" + r.qty + "</td><td>" + rp(r.harga_beli) + '</td><td style="font-weight:700;">' + rp(r.harga_jual) + '</td><td style="font-weight:700;">' + rp(r.subtotal) + '</td><td style="font-weight:700; color:var(--mint-soft-ink);">' + rp(r.untung_rugi) + "</td><td>" + esc(r.metode_bayar) + "</td></tr>";
+          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(r.no_nota) + "</td><td class='table-date'>" + esc(r.tanggal_jual) + "</td><td>" + esc(r.nama_pelanggan) + "</td><td>" + esc(r.nama_produk) + "</td><td>" + r.qty + "</td><td>" + rp(r.harga_beli) + '</td><td style="font-weight:700;">' + rp(r.harga_jual) + '</td><td style="font-weight:700;">' + rp(r.subtotal) + '</td><td style="font-weight:700; color:var(--mint-soft-ink);">' + rp(r.untung_rugi) + "</td><td>" + esc(r.metode_bayar) + "</td></tr>";
         }).join("") + "</tbody></table></div></div>";
     } else if (tab === "retur") {
       var rRows = await apiFetch("/api/staff/reports/returns?" + dates);
@@ -2193,7 +2472,7 @@
         + rRows.map(function (r) {
           var mb = r.bukti_media ? '<button type="button" class="btn btn-outline btn-sm" data-lr-media="' + esc(r.bukti_media) + '" data-lr-type="' + esc(r.tipe_media) + '" data-lr-code="' + esc(r.id_retur) + '">' + (r.tipe_media === "VIDEO" ? "Putar Video" : "Lihat Foto") + "</button>" : '<span style="font-size:0.8rem; color:var(--text-muted);">Tanpa lampiran</span>';
           var ch = r.status_retur === "Selesai" ? "chip-mint" : (r.status_retur === "Ditolak" ? "chip-rose" : "chip-amber");
-          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(r.id_retur) + "</td><td>" + esc(r.tanggal_retur) + '</td><td class="mono">' + esc(r.no_nota) + '</td><td><span class="mono chip chip-indigo">' + esc(r.id_pelanggan) + '</span></td><td><span class="mono chip chip-sky">' + esc(r.id_produk) + "</span></td><td>" + r.qty_retur + "</td><td>" + esc(r.alasan_retur) + "</td><td>" + mb + "</td><td>" + esc(r.jenis_penyelesaian) + '</td><td><span class="chip ' + ch + '">' + esc(r.status_retur) + "</span></td></tr>";
+          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(r.id_retur) + "</td><td class='table-date'>" + esc(r.tanggal_retur) + '</td><td class="mono">' + esc(r.no_nota) + '</td><td><span class="mono chip chip-indigo">' + esc(r.id_pelanggan) + '</span></td><td><span class="mono chip chip-sky">' + esc(r.id_produk) + "</span></td><td>" + r.qty_retur + "</td><td>" + esc(r.alasan_retur) + "</td><td>" + mb + "</td><td>" + esc(r.jenis_penyelesaian) + '</td><td><span class="chip ' + ch + '">' + esc(r.status_retur) + "</span></td></tr>";
         }).join("") + "</tbody></table></div></div>";
     } else if (tab === "stok") {
       var stData = await apiFetch("/api/staff/reports/stock?" + dates);
@@ -2206,7 +2485,7 @@
         + '<div class="row-actions" style="justify-content:space-between; margin-bottom:12px;"><h2>Rincian Laporan Pembelian Stok Masuk (Supplier)</h2><div class="row-actions"><button type="button" class="btn btn-outline btn-sm" id="btn-pdf-beli">Cetak / Unduh PDF</button><button type="button" class="btn btn-soft btn-sm" id="btn-csv-beli">Unduh CSV Pembelian</button></div></div>'
         + '<div class="table-wrap" id="tbl-beli-wrap"><div class="table-scroll"><table class="data-table"><thead><tr><th>No. Faktur Beli</th><th>Tanggal Beli</th><th>Supplier</th><th>Produk</th><th>Qty Masuk</th><th>Harga Beli Satuan</th><th>Subtotal</th></tr></thead><tbody>'
         + (stData.purchaseDetails || []).map(function (d) {
-          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(d.no_faktur_beli) + "</td><td>" + esc(d.tanggal_beli) + "</td><td>" + esc(d.nama_supplier) + "</td><td>" + esc(d.nama_produk) + '</td><td><span class="chip chip-mint">+' + d.qty_masuk + "</span></td><td>" + rp(d.harga_beli_satuan) + '</td><td style="font-weight:700;">' + rp(d.subtotal) + "</td></tr>";
+          return '<tr><td class="mono" style="font-weight:700; color:var(--logo-indigo);">' + esc(d.no_faktur_beli) + "</td><td class='table-date'>" + esc(d.tanggal_beli) + "</td><td>" + esc(d.nama_supplier) + "</td><td>" + esc(d.nama_produk) + '</td><td><span class="chip chip-mint">+' + d.qty_masuk + "</span></td><td>" + rp(d.harga_beli_satuan) + '</td><td style="font-weight:700;">' + rp(d.subtotal) + "</td></tr>";
         }).join("") + "</tbody></table></div></div>";
     } else if (tab === "produk") {
       var prods = await apiFetch("/api/staff/products");
@@ -2387,7 +2666,7 @@
       root.querySelectorAll("[data-dp]").forEach(function (b) {
         b.addEventListener("click", async function () {
           var id = b.getAttribute("data-dp");
-          if (!window.confirm("Yakin ingin menghapus produk " + id + "?")) return;
+          if (!await confirmAction("Yakin ingin menghapus produk " + id + "?", b)) return;
           try { await apiFetch("/api/staff/products/" + encodeURIComponent(id), { method: "DELETE" }); showAlert("Produk dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2422,7 +2701,7 @@
       root.querySelectorAll("[data-dk]").forEach(function (b) {
         b.addEventListener("click", async function () {
           var id = b.getAttribute("data-dk");
-          if (!window.confirm("Yakin ingin menghapus kategori " + id + "?")) return;
+          if (!await confirmAction("Yakin ingin menghapus kategori " + id + "?", b)) return;
           try { await apiFetch("/api/staff/categories/" + encodeURIComponent(id), { method: "DELETE" }); showAlert("Kategori dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2457,7 +2736,7 @@
       root.querySelectorAll("[data-dc]").forEach(function (b) {
         b.addEventListener("click", async function () {
           var id = b.getAttribute("data-dc");
-          if (!window.confirm("Yakin ingin menghapus pelanggan " + id + "?")) return;
+          if (!await confirmAction("Yakin ingin menghapus pelanggan " + id + "?", b)) return;
           try { await apiFetch("/api/staff/customers/" + encodeURIComponent(id), { method: "DELETE" }); showAlert("Pelanggan dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2492,7 +2771,7 @@
       root.querySelectorAll("[data-ds]").forEach(function (b) {
         b.addEventListener("click", async function () {
           var id = b.getAttribute("data-ds");
-          if (!window.confirm("Yakin ingin menghapus supplier " + id + "?")) return;
+          if (!await confirmAction("Yakin ingin menghapus supplier " + id + "?", b)) return;
           try { await apiFetch("/api/staff/suppliers/" + encodeURIComponent(id), { method: "DELETE" }); showAlert("Supplier dihapus.", "success"); renderRoute(); }
           catch (err) { showAlert(err.message, "error"); }
         });
@@ -2505,12 +2784,14 @@
       stopHeroAnimation();
       stopHeroAnimation = null;
     }
+    var claimId = (window.history.state || {}).claimId;
     var version = ++renderVersion;
     var app = document.getElementById("app-view");
     var root = document.createElement("div");
     try {
-      if ((state.route === "staf-master" || state.route === "staf-rekap-absensi") && !isAdmin()) {
-        navigate("staf-dashboard");
+      var adminOnly = state.route === "staf-master" || state.route === "staf-rekap-absensi";
+      if ((adminOnly && !isAdmin()) || (state.route === "staf-slip-gaji" && isAdmin())) {
+        navigate("staf-dashboard", true, { replace: true });
         return;
       }
       if (state.route === "katalog") await renderKatalog(root);
@@ -2571,6 +2852,16 @@
       else await renderBeranda(root);
       if (version === renderVersion) {
         app.replaceChildren(root);
+        if (claimId && state.route === "staf-transaksi") {
+          var target = Array.from(root.querySelectorAll("[data-ret-sel]")).find(function (el) {
+            return el.dataset.retSel === claimId;
+          });
+          if (target) {
+            target.scrollIntoView({ block: "center" });
+            target.focus({ preventScroll: true });
+          }
+          window.history.replaceState({}, "", window.location.href);
+        }
         if (root.querySelector(".hero-intro")) stopHeroAnimation = animateHero(root);
       }
     } catch (err) {
@@ -2582,6 +2873,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", async function () {
+    bindConfirmations();
     document.body.addEventListener("click", function (ev) {
       var navEl = ev.target.closest("[data-nav]");
       if (navEl && !(navEl.matches("a") && (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey))) {
@@ -2636,6 +2928,31 @@
       }
     });
 
+    // Opt-in local preview, without slowing down normal requests.
+    var preview = new URL(window.location.href);
+    if (["localhost", "127.0.0.1"].includes(preview.hostname) && preview.searchParams.get("preview") === "loading") {
+      preview.searchParams.delete("preview");
+      history.replaceState(history.state, "", preview);
+      setLoading(true);
+      window.setTimeout(function () { setLoading(false); }, 4000);
+      await new Promise(function (resolve) { window.setTimeout(resolve, 2500); });
+    }
+    // Saat tab tertidur, validasi sesi lagi begitu tab kembali aktif.
+    var lastDay = jakartaDate();
+    function checkWorkday() {
+      var today = jakartaDate();
+      if (today === lastDay) return;
+      lastDay = today;
+      if (state.staffSession && !isAdmin()) {
+        setStaffSession(null);
+        if (staffRoutes.includes(state.route)) {
+          navigate("staf-login", false, { replace: true, returnTo: state.route });
+          showAlert("Hari sudah berganti. Silakan masuk kembali.", "error");
+        }
+      }
+    }
+    window.setInterval(checkWorkday, 15000);
+    document.addEventListener("visibilitychange", checkWorkday);
     var sessionChecks = [];
     if (state.staffSession) sessionChecks.push(apiFetch("/api/staff/session", undefined, true));
     if (state.buyerSession) sessionChecks.push(apiFetch("/api/store/session", undefined, true));

@@ -21,6 +21,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
+import jakarta.servlet.http.HttpServletRequest;
+import com.budiluhur.tokogame.security.StoreAccess;
+import com.budiluhur.tokogame.service.AttendanceService;
+import org.springframework.dao.DataAccessException;
 
 @CrossOrigin(origins = "*")
 @RestController
@@ -31,6 +35,8 @@ public class AuthController {
     private final CustomerRepository customerRepository;
     private final CatalogService catalogService;
     private final JwtUtils jwtUtils;
+    private final AttendanceService attendance;
+    private final StoreAccess store;
     private final PasswordEncoder passwordEncoder;
 
     public record CustomerSession(String token, Customer customer) {}
@@ -40,7 +46,9 @@ public class AuthController {
             CustomerRepository customerRepository,
             CatalogService catalogService,
             JwtUtils jwtUtils,
-            PasswordEncoder passwordEncoder) {
+            AttendanceService attendance, StoreAccess store, PasswordEncoder passwordEncoder) {
+        this.attendance = attendance;
+        this.store = store;
         this.employeeRepository = employeeRepository;
         this.customerRepository = customerRepository;
         this.catalogService = catalogService;
@@ -49,21 +57,38 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<?> staffLogin(@Valid @RequestBody LoginRequest request) {
+    public ResponseEntity<?> staffLogin(@Valid @RequestBody LoginRequest request, HttpServletRequest http) {
         Employee emp = employeeRepository.findActiveByIdentifier(request.getUsername().trim())
                 .orElse(null);
         if (emp == null || !matches(request.getPassword(), emp.getPassword())) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(Map.of("error", "Username/ID staf atau kata sandi salah."));
         }
+        boolean employee = "Karyawan".equalsIgnoreCase(emp.getRole());
+        if (employee && !store.allows(http)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", "Gunakan komputer lokal toko untuk masuk sebagai karyawan."));
+        }
         if (!isEncoded(emp.getPassword())) {
             emp.setPassword(passwordEncoder.encode(request.getPassword()));
             employeeRepository.save(emp);
         }
         String token = jwtUtils.generateToken(emp.getUsername(), emp.getRole(), emp.getId());
-        return ResponseEntity.ok(new AuthResponse(
-                token, emp.getId(), emp.getUsername(), emp.getName(), emp.getRole(), emp.getPositionTitle()
-        ));
+        AuthResponse response = new AuthResponse(token, emp.getId(), emp.getUsername(),
+                emp.getName(), emp.getRole(), emp.getPositionTitle());
+        if (employee) {
+            try {
+                var result = attendance.onLogin(emp.getId(), request.isConfirmOvertime());
+                if (result.needsConfirmation()) {
+                    return ResponseEntity.ok(Map.of("confirmOvertime", true));
+                }
+                response.setAttendanceMessage(result.message());
+            } catch (DataAccessException ex) {
+                return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                        .body(Map.of("error", "Absensi gagal disimpan. Silakan masuk ulang atau hubungi admin."));
+            }
+        }
+        return ResponseEntity.ok(response);
     }
 
     @PostMapping("/customer/login")

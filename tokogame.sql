@@ -21,6 +21,7 @@ DROP TABLE IF EXISTS `trx_detail_penjualan`;
 DROP TABLE IF EXISTS `trx_penjualan`;
 DROP TABLE IF EXISTS `trx_detail_pembelian`;
 DROP TABLE IF EXISTS `trx_pembelian`;
+DROP TABLE IF EXISTS riwayat_koreksi_absensi;
 DROP TABLE IF EXISTS `trx_absensi`;
 DROP TABLE IF EXISTS `master_karyawan`;
 DROP TABLE IF EXISTS `master_supplier`;
@@ -98,9 +99,24 @@ CREATE TABLE `trx_absensi` (
   `mulai_shift` time DEFAULT NULL,
   `jam_masuk` datetime DEFAULT NULL,
   `jam_pulang` datetime DEFAULT NULL,
+  `selesai_shift` time DEFAULT NULL,
+  `jenis_absen` varchar(12) DEFAULT NULL,
+  `nominal_lembur` int DEFAULT NULL,
   `status_lembur` varchar(12) DEFAULT NULL,
   PRIMARY KEY (`id_karyawan`, `tanggal`),
   CONSTRAINT `fk_absensi_karyawan` FOREIGN KEY (`id_karyawan`) REFERENCES `master_karyawan` (`id_karyawan`) ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE IF NOT EXISTS riwayat_koreksi_absensi (
+  id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  id_karyawan varchar(10) NOT NULL,
+  tanggal date NOT NULL,
+  id_admin varchar(10) NOT NULL,
+  waktu datetime NOT NULL,
+  alasan varchar(500) NOT NULL,
+  sebelum text NOT NULL,
+  sesudah text NOT NULL,
+  KEY idx_koreksi (id_karyawan, tanggal)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `trx_pembelian` (

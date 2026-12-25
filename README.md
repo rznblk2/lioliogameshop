@@ -36,10 +36,13 @@ Pembeli dapat mendaftar dari menu **Masuk**. Setelah masuk, pembeli bisa checkou
 
 ## Absensi dan penggajian
 
-1. Staf melakukan **Absen Masuk** dan **Absen Pulang** di dashboard atau **Absensi Saya**. Waktu dicatat oleh server dalam WIB. POS dapat dibuka dari dashboard.
-2. Jadwal awal Senin–Jumat pukul 09.00 WIB dan Sabtu–Minggu libur. Ubah jam default dengan `APP_ATTENDANCE_SHIFT_START` atau atur jadwal per tanggal di **Rekap Absensi**. Admin juga bisa mengoreksi absen dan menyetujui atau menolak lembur hari libur.
-3. Absen masuk tepat waktu dengan jam pulang tercatat menambah Rp35.000. Telat tidak mendapat uang hadir. Lembur hari libur yang lengkap dan disetujui menambah Rp50.000. Durasi 8 jam bukan syarat otomatis.
-4. Di **Gaji & Operasional → Penggajian Karyawan**, admin memilih karyawan dan bulan, lalu meninjau rekap dan menyimpan draf. Tunjangan tetap awal Rp3.000.000 dapat diedit. Admin menandai pembayaran **Lunas** setelah membayar. Setiap staf dapat melihat slipnya sendiri.
+1. Buka [portal staf](http://127.0.0.1:8080/#staf-login) di komputer yang menjalankan aplikasi. Login pertama karyawan mencatat jam masuk dari server dalam WIB. Login berikutnya mempertahankan catatan yang ada, termasuk jam pulang dan status ketidakhadiran. Pada hari libur, karyawan perlu mengonfirmasi lembur sebelum masuk. Admin absen manual. Akun pembeli tidak ikut absensi.
+2. Pilih **Absen Pulang & Keluar** untuk mengakhiri kerja, atau **Keluar Sementara** untuk menutup sesi tanpa absen pulang. Menutup browser tidak mencatat jam pulang. Karyawan perlu login lagi saat berganti hari WIB. Shift malam yang masih terbuka dapat dilanjutkan setelah tengah malam.
+3. Jadwal awal Senin sampai Jumat pukul 09.00 hingga 18.00 WIB. Sabtu dan Minggu libur. Atur tanggal khusus di **Rekap Absensi**. Kosongkan jam mulai untuk libur. Admin dapat menetapkan Izin, Sakit, Cuti atau Alpa pada hari kerja. Setiap koreksi memerlukan alasan dan tersimpan dalam riwayat.
+4. Uang hadir Rp35.000 mensyaratkan jam masuk dalam toleransi keterlambatan 15 menit, pulang paling cepat saat shift selesai dan durasi minimal 9 jam termasuk istirahat 1 jam. Lembur minimal 60 menit setelah shift atau pada hari libur memerlukan persetujuan admin. Nominal awal Rp50.000 per hari lembur dapat diganti saat memilih **Disetujui**.
+5. Di **Gaji & Operasional** pilih **Penggajian Karyawan** untuk membuat draf dari rekap bulanan. Selesaikan absen yang belum ditutup dan keputusan lembur. Jika jumlah tunjangan berubah, buat ulang draf. Setelah bulan berakhir dan pembayaran dilakukan, tandai **Lunas** untuk mengunci absensi periode tersebut. Menu **Slip Gaji Saya** hanya tersedia untuk akun Karyawan.
+
+Akses karyawan secara bawaan hanya dari alamat lokal `127.0.0.1` dan `::1`. Untuk perluasan ke LAN, sesuaikan alamat dengar server dan `APP_STORE_NETWORKS` dengan daftar alamat atau blok CIDR yang dipisahkan koma. Pertahankan kedua alamat lokal. Gunakan koneksi langsung ke aplikasi karena pemeriksaan menggunakan alamat koneksi yang diterima server. Jam mulai bawaan dapat diatur melalui `APP_ATTENDANCE_SHIFT_START`.
 
 Lihat [diagram ERD](ERD.md) untuk hubungan tabel.
 

@@ -14,6 +14,7 @@ import com.budiluhur.tokogame.repository.PayrollRepository;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
@@ -176,20 +177,36 @@ public class StaffOperationsService {
         }
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PayrollRecord markPayrollPaid(String id) {
         PayrollRecord payroll = payrollRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Data gaji '" + id + "' tidak ditemukan."));
         if (!"Lunas".equals(payroll.getPaymentStatus())) {
-            payroll.setPaymentDate(LocalDate.now());
+            if (payroll.getAttendanceMonth() != null) {
+                var month = YearMonth.parse(payroll.getAttendanceMonth());
+                if (!month.isBefore(YearMonth.now(AttendanceService.STORE_ZONE))) {
+                    throw new BusinessValidationException("Tunggu hingga bulan absensi selesai sebelum menandai lunas.");
+                }
+                attendance.lockEmployee(payroll.getEmployeeId());
+                var recap = attendance.summarize(payroll.getEmployeeId(), month);
+                if (recap.pendingDays() > 0 || !Integer.valueOf(recap.attendanceAmount()).equals(payroll.getAttendanceAllowance())
+                        || !Integer.valueOf(recap.overtimeAmount()).equals(payroll.getOvertimeAllowance())) {
+                    throw new BusinessValidationException("Rekap berubah atau belum selesai. Tinjau absensi dan buat ulang draf.");
+                }
+            }
+            payroll.setPaymentDate(LocalDate.now(AttendanceService.STORE_ZONE));
             payroll.setPaymentStatus("Lunas");
         }
         return payroll;
     }
 
+    @Transactional
     public void deletePayroll(String id) {
-        PayrollRecord pr = payrollRepository.findById(id)
+        PayrollRecord pr = payrollRepository.findForUpdateById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Data gaji '" + id + "' tidak ditemukan."));
+        if (pr.getAttendanceMonth() != null && "Lunas".equals(pr.getPaymentStatus())) {
+            throw new BusinessValidationException("Gaji berbasis absensi yang sudah lunas tidak dapat dihapus.");
+        }
         payrollRepository.delete(pr);
     }
 

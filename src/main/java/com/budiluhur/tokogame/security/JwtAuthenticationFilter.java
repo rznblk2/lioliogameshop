@@ -24,8 +24,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtUtils jwtUtils;
     private final EmployeeRepository employees;
     private final CustomerRepository customers;
+    private final StoreAccess store;
 
-    public JwtAuthenticationFilter(JwtUtils jwtUtils, EmployeeRepository employees, CustomerRepository customers) {
+    public JwtAuthenticationFilter(JwtUtils jwtUtils, EmployeeRepository employees, CustomerRepository customers, StoreAccess store) {
+        this.store = store;
         this.jwtUtils = jwtUtils;
         this.employees = employees;
         this.customers = customers;
@@ -40,7 +42,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")) {
             Claims claims = readClaims(header.substring(7));
             if (claims != null) {
-                authenticate(claims);
+                if (!"Karyawan".equalsIgnoreCase(claims.get("role", String.class)) || store.allows(request)) {
+                    authenticate(claims);
+                }
             }
         }
         filterChain.doFilter(request, response);
